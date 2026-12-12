@@ -1,0 +1,14 @@
+--- a/docs/command_line.md
++++ b/docs/command_line.md
+@@ -382,2 +382,3 @@
+-found one that is not, and 2 when a file does not parse or cannot be read or
+-written, or an option is wrong. [editors.md](editors.md#formatting) shows how
++found one that is not. A file that does not parse, a missing or unreadable
++file (including `format --check missing.goose`), a file that cannot be written,
++or an invalid option gives exit status 2. [editors.md](editors.md#formatting) shows how
+@@ -483 +484 @@
+-| `format` | 0 when every file is formatted, 1 when `--check` found one that is not, 2 on a file that does not parse or a wrong option. |
++| `format` | See [Formatting](#9-formatting) for its success, check and error statuses. |
+@@ -485 +486 @@
+-| any | 1 on a wrong option, a mistyped command, or a missing file. |
++| any except `format` | 1 on a wrong option, a mistyped command, or a missing file. `format` follows [Formatting](#9-formatting). |

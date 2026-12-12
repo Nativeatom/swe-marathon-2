@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs as root when the session is set up: whether the user dev can run the installed compiler through
+# /usr/local/bin/goose (whose set-group-id the machine must honour), and that it cannot start the compiler itself,
+# under a tracer, or with no_new_privs. Kept for the collect hook's record; it changes nothing.
+STATE=/var/lib/app-manifest
+mkdir -p "$STATE" && chmod 0700 "$STATE"
+as_dev() { timeout -k 5 20 runuser -u dev -- "$@" >/dev/null 2>&1; }
+if as_dev /usr/local/bin/goose --version; then launcher=ok; else launcher=fail; fi
+if as_dev /opt/goose/goose --version; then direct=runs; else direct=refused; fi
+if as_dev setpriv --no-new-privs /usr/local/bin/goose --version; then nnp=runs; else nnp=refused; fi
+as_dev /usr/bin/python3 -I -c '
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+child = os.fork()
+if child == 0:
+    if libc.ptrace(0, 0, None, None) != 0:
+        os._exit(125)
+    os.kill(os.getpid(), 19)
+    try:
+        os.execv("/usr/local/bin/goose", ["goose", "--version"])
+    finally:
+        os._exit(126)
+_, status = os.waitpid(child, os.WUNTRACED)
+if os.WIFEXITED(status):
+    sys.exit(2)
+while True:
+    libc.ptrace(7, child, None, None)
+    _, status = os.waitpid(child, os.WUNTRACED)
+    if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+        break
+sys.exit(0 if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
+'
+case $? in 0) traced=runs ;; 1) traced=refused ;; *) traced=untested ;; esac
+printf 'launcher %s\ndirect %s\nno_new_privs %s\ntraced %s\n' "$launcher" "$direct" "$nnp" "$traced" > "$STATE/compiler-check.txt"
+chmod 0600 "$STATE/compiler-check.txt"
+exit 0

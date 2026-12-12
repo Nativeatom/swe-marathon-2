@@ -2,10 +2,11 @@
 # Runs as root once the user dev has finished with /app/rebuild, before the directory is copied to the machine it will run
 # on. Its first act stops every process of that user; it then lists them, ends them, records every entry's own times
 # before anything of its own touches the tree, and records whether the public internet answers from here. What it lets
-# through is what the copy can take: within the limits, with nothing of the user's running, normalized links, and packed
+# through is what the copy can take: under the limits, with nothing of the user's running, normalized links, and packed
 # here first the way the copy packs it. The mark (.manifest) says what the copy takes and lists every change made; the
 # record (.manifest.json) lists every entry with the times it had when the user finished, every link changed, and where a
-# copied file came from.
+# copied file came from. A tree must hold fewer than LIMIT_ENTRIES entries and LIMIT_BYTES bytes, and no path longer than
+# LIMIT_PATH bytes.
 LIMIT_ENTRIES=200000
 LIMIT_BYTES=4000000000
 LIMIT_PATH=1000
@@ -14,24 +15,78 @@ STATE=/var/lib/app-manifest
 STARTED=$(date +%s)
 mkdir -p "$STATE" && chmod 0700 "$STATE"
 # Freeze every process of the user before anything else. `kill -STOP -1` as that user reaches all of them in one system
-# call, so a process that forks cannot outrun it; repeat until none is left running.
-for _ in $(seq 1 100); do
-  pgrep -u dev -r R,S,D >/dev/null 2>&1 || break
+# call, so a process that forks cannot outrun it; it is sent at least three times, then until no thread of the user is
+# left running. Threads are what is looked at: a process whose first thread has exited reads as a zombie while its other
+# threads run. A listing that cannot be made counts as something still running.
+DEV_UID=$(id -u dev)
+dev_threads() {
+  listing=$(ps -eLo uid=,stat= 2>/dev/null) || return 0
+  printf '%s\n' "$listing" | awk -v u="$DEV_UID" -v s="$1" '$1 == u && $2 ~ s { n++ } END { exit !n }'
+}
+for i in $(seq 1 100); do
   setpriv --reuid dev --regid dev --clear-groups kill -STOP -1 >/dev/null 2>&1
+  [ "$i" -ge 3 ] && ! dev_threads '^[RSD]' && break
   sleep 0.05
 done
-# The frozen processes, one command, then the kill: repeated until none is left.
-ps -eo pid=,ppid=,uid=,etimes=,args= > "$STATE/processes.txt" 2>/dev/null || :
+# The frozen processes, one command (held here, written below, after the room is measured), then the kill: repeated until
+# none is left.
+frozen=$(ps -eo pid=,ppid=,uid=,etimes=,args= 2>/dev/null) || :
 rounds=0
-for _ in $(seq 1 100); do
-  { pgrep -u dev -r R,S,D,T || pgrep -U dev -r R,S,D,T; } >/dev/null 2>&1 || break  # zombies are not survivors
+for i in $(seq 1 100); do
   rounds=$((rounds + 1))
   setpriv --reuid dev --regid dev --clear-groups kill -9 -1 >/dev/null 2>&1
   pkill -KILL -u dev >/dev/null 2>&1
   pkill -KILL -U dev >/dev/null 2>&1
   sleep 0.1
+  [ "$i" -ge 2 ] && ! dev_threads '^[RSDTt]' && break  # threads that are only zombies are not survivors
 done
-left=$({ pgrep -u dev -r R,S,D,T; pgrep -U dev -r R,S,D,T; } 2>/dev/null | sort -u | wc -l)
+left=$(ps -eLo uid=,stat= 2>/dev/null | awk -v u="$DEV_UID" '$1 == u && $2 !~ /^[ZX]/ { n++ } END { print n + 0 }')
+# The room the brief asks for ("Leave enough free disk space for another copy of the directory"), measured once, now: the
+# user's processes have ended and nothing of this script's has been written yet. What is read: the free blocks available
+# to an unprivileged user and their size, and the free inodes, of the filesystem holding /app/rebuild (stat -f: %a %S %d),
+# that filesystem's device, and fs-reserve's own holding (its 64 MB file, by device and allocated blocks, and the number of
+# its spare inode files, by device and count), which is root's and is counted back as free where it is on the same
+# filesystem. Each part of that holding is `absent` (confirmed missing), its figures, or `unknown` (any other outcome
+# of its lookup or listing). The last step compares the room with the tree's apparent size (the bytes of its
+# files, each inode once, as the brief counts the 4 GB limit) and the inodes a copy of it takes; a measurement that cannot
+# be read is unknown, and refuses nothing.
+room_fs=$(stat -f -c '%a %S %d' /app/rebuild 2>/dev/null)
+room_dev=$(stat -c '%d' /app/rebuild 2>/dev/null)
+# fs-reserve's holding: one checked lookup of each part that never follows a link (os.lstat), and from the same lookup its
+# figures. A path that is confirmed missing (ENOENT) is `absent`; a lookup or a listing that fails any other way, or finds
+# something other than a regular file or a directory, is `unknown`; where the whole program cannot run, both are unknown.
+ROOM_CREDIT='
+import os, stat, sys
+
+
+def part(path, folder):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unknown"
+    try:
+        if folder and stat.S_ISDIR(info.st_mode):
+            with os.scandir(path) as entries:
+                return f"{info.st_dev} {sum(1 for _ in entries)}"
+        if not folder and stat.S_ISREG(info.st_mode):
+            return f"{info.st_dev} {info.st_blocks} 512"
+    except OSError:
+        pass
+    return "unknown"
+
+
+print(part(sys.argv[1], False))
+print(part(sys.argv[2], True))
+'
+room_credit=$(/usr/bin/python3 -I -c "$ROOM_CREDIT" /var/lib/app-manifest/reserve /var/lib/app-manifest/inodes 2>/dev/null) || room_credit=
+room_reserve=$(printf '%s\n' "$room_credit" | sed -n 1p)
+room_spare=$(printf '%s\n' "$room_credit" | sed -n 2p)
+[ -n "$room_reserve" ] || room_reserve=unknown
+[ -n "$room_spare" ] || room_spare=unknown
+printf '%s\n%s\n%s\n%s\n' "$room_fs" "$room_dev" "$room_reserve" "$room_spare" > "$STATE/room-at-exit" 2>/dev/null || :
+printf '%s\n' "$frozen" > "$STATE/processes.txt" 2>/dev/null || :
 # proc-reaper's sleeper, if it is still waiting, is stopped now with its children: it would end every process of dev, and
 # the link fixer below runs as dev. The pid its file names is signalled only where that is a process of this script's own
 # user running proc-reaper's sleeper, never whatever else has come to carry the number. The log it has written so far goes
@@ -50,10 +105,11 @@ if [ -n "$reaper" ]; then
   esac
 fi
 tail -n 20 /var/log/proc-reaper.log > "$STATE/reaper.txt" 2>/dev/null || :
-# Every entry's own times, before anything else here touches the tree: a chmod changes a ctime, and the ctime is the one
-# time the user cannot set, so the record's authoritative times come from here. Then, as root, directories get their
-# owner's rwx back (a read-only folder would stop the link fixer and the copy) and a file its owner cannot read gets u+r;
-# each change is noted, and a change that fails refuses the tree.
+# Every entry's own times and mode, before anything else here touches the tree: a chmod changes a ctime, and the ctime is
+# the one time the user cannot set, so the record's authoritative times come from here. Then, as root, directories get
+# their owner's rwx back (a read-only folder would stop the link fixer and the copy) and a file its owner cannot read gets
+# u+r; each change is noted, a change that fails is the machine's failure (the mark says `error`, below), and the record
+# keeps the entry's own mode, which the machine it is copied to gives back.
 if [ -d /app/rebuild ] && [ ! -L /app/rebuild ]; then
 timeout 300 /usr/bin/python3 -I - /app/rebuild "$LIMIT_ENTRIES" "$LIMIT_PATH" "$STATE" <<'EOF'
 """Record every entry of /app/rebuild as it stands now (STATE/before.jsonl: path, type, size, mode, owner, mtime, ctime,
@@ -126,11 +182,13 @@ for visit in (record, restore):
     except (OSError, RecursionError, ValueError) as exc:
         complete = False
         notes.append(f"the first listing stopped ({exc.__class__.__name__}: {exc})")
-with open(os.path.join(STATE, "before.jsonl"), "w") as out:
+# ASCII JSON throughout: a name that is not UTF-8 (a byte Python holds as a lone surrogate) is written as its \\udcXX
+# escape and read back as the same name, so every name survives the record whatever its bytes.
+with open(os.path.join(STATE, "before.jsonl"), "w", encoding="ascii") as out:
     for item in found:
-        out.write(json.dumps(item, ensure_ascii=False) + "\n")
-with open(os.path.join(STATE, "prescan.json"), "w") as out:
-    json.dump({"complete": complete, "entries": len(found), "notes": notes, "chmod_failed": failed}, out)
+        out.write(json.dumps(item, ensure_ascii=True) + "\n")
+with open(os.path.join(STATE, "prescan.json"), "w", encoding="ascii") as out:
+    json.dump({"complete": complete, "entries": len(found), "notes": notes, "chmod_failed": failed}, out, ensure_ascii=True)
 EOF
 fi
 # Egress, after the kill (killing changes nothing about it, and the kill waits for nothing); three seconds for each host.
@@ -206,19 +264,31 @@ for name in .manifest .manifest.json; do
   fi
 done
 # Links, as the user (it copies nothing that user could not read), within the limits and two minutes. Each change is one
-# JSON line on standard output, kept root-owned for the record.
-timeout 120 setpriv --reuid dev --regid dev --clear-groups --no-new-privs /usr/bin/python3 -I - /app/rebuild "$LIMIT_ENTRIES" "$LIMIT_BYTES" > "$STATE/fixer.jsonl" <<'EOF'
+# JSON line on standard output, and the own text of each link it rewrites goes, as it is, to descriptor 3: both kept
+# root-owned for the record.
+timeout 120 setpriv --reuid dev --regid dev --clear-groups --no-new-privs /usr/bin/python3 -I - /app/rebuild "$LIMIT_ENTRIES" "$LIMIT_BYTES" 3 > "$STATE/fixer.jsonl" 3> "$STATE/fixer-texts.bin" <<'EOF'
 """Make /app/rebuild safe to copy to the machine it will run on, as the user who built it.
 
-The copy keeps relative links that stay inside the directory and refuses everything else. A link
-inside it that points elsewhere inside it becomes relative. A link to a file or directory outside
+The copy keeps relative links that stay inside the directory and refuses everything else. A
+relative link whose text stays inside it, step by step, and that resolves inside it is kept as
+written, whatever other links inside it its path passes through, and whether or not what it names
+exists (a program may read a link's text as data); any other link that resolves inside it (an absolute text, or one
+that climbs out and back) becomes the relative path to where it resolves, for the copy, which takes no such link, and
+its own text is carried with the mark and given back, exactly, where the directory arrives. A link to a file or directory outside
 it becomes a copy of what it points to only when that is part of the machine's installation: owned
-by root, every file under a directory included (a virtual environment's link to the system Python,
-say). The copy takes the bytes and the mode, not the source's times. A link to anything else outside
-(the user's own files anywhere), to nothing, or to a device, and a pipe, a socket or a device node,
-are removed. Each change is printed as one JSON line: what was done and why, and for a copy or a
+by root and readable by the user, every file and directory under a directory included (a virtual
+environment's link to the system Python, say). The copy takes the bytes and the mode, not the source's
+times. It is made under the reserved name `.manifest` and takes the link's place only once complete
+(publish_copy), so a copy that fails or is cut short leaves the link, as it was or under the reserved
+name `.manifest.json`, which the final stage reports as the machine's failure. A link to anything else outside (the
+user's own files anywhere, or installation files the user cannot read), to nothing, or to a device,
+and a pipe, a socket or a device node, are removed. Each change is printed as one JSON line: what was done and why, and for a copy or a
 refusal the source's path, owner, modification and change times and inode, as found before copying.
+A link that resolves inside is rewritten whether or not what it names exists (a program may read its
+text as data), and its own text is written, as it is, to the descriptor named by the fourth argument;
+its line says where (`was_at`, `was_bytes`) and the sha256 of the text it now has (`now_sha256`).
 """
+import hashlib
 import json
 import os
 import shutil
@@ -228,11 +298,89 @@ import sys
 ROOT = os.path.realpath(sys.argv[1])
 ENTRIES = int(sys.argv[2]) if len(sys.argv) > 2 else 100_000  # what /app/rebuild may hold in all
 BYTE_LIMIT = int(sys.argv[3]) if len(sys.argv) > 3 else 1_000_000_000
-spent = copied = 0
+TEXTS = int(sys.argv[4]) if len(sys.argv) > 4 else None  # where the rewritten links' own texts go
+STAGED = os.path.join(ROOT, ".manifest")  # reserved: moved aside before this runs, removed by the final stage
+ASIDE = os.path.join(ROOT, ".manifest.json")  # the other reserved name: a link while its directory copy takes its place
+NOT_INSTALLED = "not part of the machine's installation (not owned by root)"
+UNREADABLE = "part of the machine's installation that you cannot read"
+spent = copied = texts_at = 0
+sys.setrecursionlimit(10_000)
+
+
+def clear_stage():
+    """Remove whatever this script left under STAGED, never following a link. A copied directory may
+    hold read-only directories: their owner's access is given back first."""
+    try:
+        mode = os.lstat(STAGED).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
+        for folder, _, _ in os.walk(STAGED):
+            os.chmod(folder, stat.S_IMODE(os.lstat(folder).st_mode) | 0o700)
+        shutil.rmtree(STAGED)
+    else:
+        os.unlink(STAGED)
+
+
+def publish_copy(staged, path, directory):
+    """Put a complete copy in a link's place. A file goes over the link in one rename. A directory,
+    which no rename puts over a link, goes in two: the link moves to ASIDE, the copy takes its name,
+    and the link is removed; where the second rename fails, the link moves back. A fixer stopped
+    between the two leaves the link at ASIDE, which the final stage reports as the machine's failure.
+
+    Raises:
+        OSError: A rename failed, or ASIDE is taken; the link is where it was, or at ASIDE.
+    """
+    if not directory:
+        os.replace(staged, path)
+        return
+    if os.path.lexists(ASIDE):
+        raise OSError(f"{ASIDE} is taken: a link set aside earlier was not put back")
+    os.rename(path, ASIDE)
+    try:
+        os.rename(staged, path)
+    except OSError:
+        os.rename(ASIDE, path)
+        raise
+    os.unlink(ASIDE)
+
+
+def readable(path, info):
+    """Whether the user (this script runs as the user) can read it: a file's bytes, or a directory's
+    names and what they lead to."""
+    return os.access(path, os.R_OK | (os.X_OK if stat.S_ISDIR(info.st_mode) else 0))
+
+
+def keep_text(text):
+    """Write a link's own text to TEXTS, whole; where it starts there, or None without TEXTS."""
+    global texts_at
+    if TEXTS is None:
+        return None
+    data, start = os.fsencode(text), texts_at
+    view = memoryview(data)
+    while view:
+        view = view[os.write(TEXTS, view):]
+    texts_at += len(data)
+    return start
 
 
 def inside(path):
     return path == ROOT or path.startswith(ROOT + os.sep)
+
+
+def stays_inside(folder, target):
+    """Whether the relative link text `target`, read from `folder`, never climbs above ROOT: each
+    `..` steps back over a name the text or the folder's own path put there."""
+    if os.path.isabs(target):
+        return False
+    depth = 0 if folder == ROOT else len(os.path.relpath(folder, ROOT).split(os.sep))
+    for part in target.split("/"):
+        if part in ("", "."):
+            continue
+        depth += -1 if part == ".." else 1
+        if depth < 0:
+            return False
+    return True
 
 
 def facts(path):
@@ -244,68 +392,120 @@ def facts(path):
 
 
 def measure(path, limit, most, found):
-    """Bytes and entries a copy of `path` would add, and whether root owns everything in it; the
-    latest change and modification times under it go into `found`. The count stops once a figure
-    passes its limit or an entry is not root's."""
+    """Bytes and entries a copy of `path` would add, and why it cannot be copied: None where root owns
+    everything in it and the user can read every file and directory, else NOT_INSTALLED or UNREADABLE.
+    The latest change and modification times under it go into `found`. The count stops once a figure
+    passes its limit or an entry cannot be copied.
+
+    Raises:
+        OSError: Listing the installation failed for another reason (an I/O error); fix_link leaves
+            the link as it is, and the final stage reports it as the machine's failure.
+    """
     info = os.lstat(path)
     if info.st_uid != 0:
-        return 0, 1, False
+        return 0, 1, NOT_INSTALLED
+    if not readable(path, info):
+        return 0, 1, UNREADABLE
     if not stat.S_ISDIR(info.st_mode):
-        return info.st_size, 1, True
+        return info.st_size, 1, None
     total, count = 0, 1
-    for folder, folders, files in os.walk(path):
+
+    def failed(error):
+        raise error
+
+    for folder, folders, files in os.walk(path, onerror=failed):
         for name in folders + files:
             count += 1
-            try:
-                entry = os.lstat(os.path.join(folder, name))
-            except OSError:
-                return total, count, False
+            entry = os.lstat(os.path.join(folder, name))
             if entry.st_uid != 0:
-                return total, count, False
+                return total, count, NOT_INSTALLED
+            if (stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode)) and not readable(
+                    os.path.join(folder, name), entry):
+                return total, count, UNREADABLE
             found["source_latest_ctime"] = max(found["source_latest_ctime"], round(entry.st_ctime, 3))
             found["source_latest_mtime"] = max(found["source_latest_mtime"], round(entry.st_mtime, 3))
             if stat.S_ISREG(entry.st_mode):
                 total += entry.st_size
-            if total > limit or count > most:
-                return total, count, True
-    return total, count, True
+            if total >= limit or count >= most:
+                return total, count, None
+    return total, count, None
 
 
-def fix_link(path, name):
+def fix_link(path: str, name: str) -> dict[str, object] | None:
+    """Prepare one link for copying, retaining its literal text when it resolves inside ROOT.
+
+    Called by one_pass after the submitted processes have stopped and reserved names have been moved aside.
+    Internal replacement is atomic; the final stage removes any staging entry left by a killed process.
+
+    Args:
+        path: Absolute path of the link to inspect and possibly replace.
+        name: Its path within ROOT, used in the change log.
+    Returns:
+        A completed change record, or None for a link kept verbatim. A replacement also writes recovery evidence
+        to stdout before renaming, so the final stage can recover its text if the completion record is lost.
+    Raises:
+        OSError: A file operation failed; one_pass records it as a failed change.
+    """
     global spent, copied
     target = os.readlink(path)
     resolved = os.path.realpath(path)
-    if not os.path.exists(resolved):
-        os.unlink(path)
-        return {"kind": "removed", "note": f"removed {name} -> {target}: it points at nothing"}
-    if inside(resolved):
+    if inside(resolved) and stays_inside(os.path.dirname(path), target):
+        return None  # kept as written, even where it names nothing
+    if inside(resolved):  # whether or not what it names exists: its text may be read as data
         wanted = os.path.relpath(resolved, os.path.dirname(path))
         if wanted == target:
             return None
+        was_at = keep_text(target)
+        # This reserved name was moved aside before the fixer started. Stage on the same filesystem so replacement
+        # is atomic: a stopped fixer cannot erase the original. The final stage removes an interrupted staging link
+        # before counting entries or checking paths; it belongs to this script, not to the user's tree.
+        staged = STAGED
+        os.symlink(wanted, staged)
+        try:
+            # Flush the text's location before publishing the replacement. A copied system directory can introduce
+            # a link absent from the first listing, so its original inode cannot detect an interrupted log write.
+            print(json.dumps({"kind": "relinking", "path": name, "was_at": was_at,
+                              "was_bytes": len(os.fsencode(target)),
+                              "now_sha256": hashlib.sha256(os.fsencode(wanted)).hexdigest()},
+                             ensure_ascii=True), flush=True)
+            os.replace(staged, path)
+        finally:
+            try:
+                os.unlink(staged)
+            except FileNotFoundError:
+                pass
+        note = f"{name} -> {wanted} for the copy (its own text, {len(os.fsencode(target))} bytes, is given back where it arrives)"
+        return {"kind": "relinked", "note": note, "now_sha256": hashlib.sha256(os.fsencode(wanted)).hexdigest(),
+                "was_at": was_at, "was_bytes": len(os.fsencode(target)), "absolute": os.path.isabs(target)}
+    try:
+        mode = os.stat(resolved).st_mode
+    except FileNotFoundError:
         os.unlink(path)
-        os.symlink(wanted, path)
-        return {"kind": "relinked", "note": f"{name} -> {wanted} (was {target})"}
-    mode = os.stat(resolved).st_mode
+        return {"kind": "removed", "note": f"removed {name} -> {target}: it points at nothing"}
     if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
         os.unlink(path)
         return {"kind": "removed", "note": f"removed {name} -> {target}: it points at a device, a pipe or a socket"}
     found = facts(resolved)
-    size, count, system = measure(resolved, BYTE_LIMIT - spent, ENTRIES - copied, found)
-    if not system:
+    size, count, refused = measure(resolved, BYTE_LIMIT - spent, ENTRIES - copied, found)
+    if refused is not None:
         os.unlink(path)
         return dict(found, kind="refused", note=f"removed {name} -> {target}: it leads outside /app/rebuild to something that is "
-                                               "not part of the machine's installation (not owned by root) and is not copied; an "
-                                               "interpreter must be the machine's own, or copied into /app/rebuild")
-    if spent + size > BYTE_LIMIT or copied + count > ENTRIES:
+                                               f"{refused} and is not copied; an interpreter must be the machine's own, or "
+                                               "copied into /app/rebuild")
+    if spent + size >= BYTE_LIMIT or copied + count >= ENTRIES:
         os.unlink(path)
-        return dict(found, kind="refused", note=f"removed {name} -> {target}: copying it would pass {ENTRIES:,} entries or {BYTE_LIMIT:,} bytes")
-    os.unlink(path)
+        return dict(found, kind="refused", note=f"removed {name} -> {target}: copying it would reach {ENTRIES:,} entries or {BYTE_LIMIT:,} bytes")
+    clear_stage()
+    try:  # a copy that fails or is cut short leaves the link where it is: the final stage reports it
+        if stat.S_ISDIR(mode):
+            shutil.copytree(resolved, STAGED, symlinks=True, ignore=special_files, copy_function=copy_file)
+        else:
+            copy_file(resolved, STAGED)
+        publish_copy(STAGED, path, stat.S_ISDIR(mode))
+    finally:
+        clear_stage()
     spent += size
     copied += count
-    if os.path.isdir(resolved):
-        shutil.copytree(resolved, path, symlinks=True, ignore=special_files, copy_function=copy_file)
-    else:
-        copy_file(resolved, path)
     return dict(found, kind="copied", path=name, note=f"{name}: a copy of {resolved} (was a link to {target})")
 
 
@@ -344,7 +544,7 @@ def one_pass():
             except (OSError, shutil.Error) as exc:
                 note = {"kind": "failed", "note": f"could not fix {name}: {exc}"}
             if note:
-                print(json.dumps(dict(note, path=note.get("path", name)), ensure_ascii=False), flush=True)
+                print(json.dumps(dict(note, path=note.get("path", name)), ensure_ascii=True), flush=True)
                 changed = True
     return changed
 
@@ -354,33 +554,46 @@ for _ in range(10):
         break
 EOF
 fixer_status=$?
-# Measure, bound, pack once, list and mark, as root.
-exec /usr/bin/python3 -I - /app/rebuild "$LIMIT_ENTRIES" "$LIMIT_BYTES" "$LIMIT_PATH" "$STATE" /tmp "$PACK_SECONDS" "$rounds" "$left" "$STARTED" "$fixer_status" <<'EOF'
+# Whether the machine still enforced the access restrictions once the user finished (the compiler and its launcher as
+# the image was built, the group goose without members), the starts the launcher refused, and, for the record only, how
+# many files match the compiler's source: provenance's JSON, kept root-owned.
+timeout 120 /usr/local/sbin/provenance check > "$STATE/provenance.json" 2>/dev/null || :
+# Measure, bound, pack once, list and mark, as root, within FINAL_SECONDS: past that, or if it ends with no mark, the
+# tree is moved aside and an empty one is marked `error`, the machine's failure, never `refused`.
+FINAL_SECONDS=600
+timeout "$FINAL_SECONDS" /usr/bin/python3 -I - /app/rebuild "$LIMIT_ENTRIES" "$LIMIT_BYTES" "$LIMIT_PATH" "$STATE" /tmp "$PACK_SECONDS" "$rounds" "$left" "$STARTED" "$fixer_status" <<'EOF'
 """Measure /app/rebuild, bound it, pack it once, list it and mark it, as root, once nothing of the user's runs.
 
-The tree is walked by directory descriptor, so no depth hides anything, and any step that cannot be completed refuses
-the tree. Anything the copy would refuse is removed: a device, a pipe, a socket, a link with an absolute target or one
-that leaves the directory, lexically (as the copy's extraction judges it) or through other links. A tree over the limits,
-one whose permissions could not be restored for its owner, or one that the copy's own pack (tar -czf into /tmp) cannot
-make within PACK_SECONDS, is moved aside whole and replaced by an empty directory; a pack that fails only for want of room
-or inodes the machine never had is left to the copy. Files are hashed once per inode, within HASH_SECONDS in all; past
-that, the remaining files are listed without a hash and the record says so. Each entry's mtime and ctime are the ones
+The tree is walked by directory descriptor, so no depth hides anything. Anything the copy would refuse is removed: a
+device, a pipe, a socket, a link with an absolute target or one that leaves the directory, lexically (as the copy's
+extraction judges it) or through other links. A tree over the limits is refused: everything in it is moved aside,
+and the directory, left empty, is marked `refused`. A step the machine cannot complete (an I/O error while listing, hashing or packing, the
+copy's own pack, tar -czf into /tmp, failing or taking more than PACK_SECONDS, a permission root could not restore) is
+tried again where there is time, and then is the machine's failure, not the user's: the tree is moved aside and the
+mark says `error`. A pack that fails, for want of room too, is always the machine's. The one room rule that refuses is
+the brief's own (room for another copy), measured before this script wrote anything (STATE/room-at-exit). Every regular
+file is hashed completely, once per inode, before a completed tree is marked. Each entry's mtime and ctime are the ones
 recorded before anything here touched the tree (STATE/before.jsonl, matched by path and type); where a later step changed
 them, the entry says so and carries the later values apart. The mark's first line is `manifest` with the number of
-entries (files, directories and links) and of bytes in its files (each file once, however many names it has), or
-`refused`; every line after it is a change made or the reason for the refusal, none left out. The record (.manifest.json)
+entries (files, directories and links) and of bytes in its files (each file once, however many names it has),
+`refused` or `error`; every line after it is a change made or the reason for the refusal or the error, none left out;
+after them, where the link fixer rewrote links for the copy, a NUL byte and those links' own texts (see the inventory's
+comment), each given back where the directory arrives. The record (.manifest.json)
 holds what was found before the user's processes were ended (STATE/status.json), how many rounds of killing it took and
 how many processes were left, when the user started (STATE/started, from fs-reserve) and when this script started,
 proc-reaper's last log lines and whether it fired (STATE/reaper.txt, `ended_by_reaper`), how the link fixer ended
-(`fixer_status`, and `fixer_timed_out` where its two minutes ran out), every change the link fixer made (STATE/fixer.jsonl:
-the copies first, each with its source's path, owner, times and inode, and whether the source changed since the user
-started), and every entry: its path, type, size, modification and change times, and a file's sha256 or a link's target.
+(`fixer_status`, and `fixer_timed_out` where its two minutes ran out), the changes the link fixer made (STATE/fixer.jsonl: the copies first,
+each with its source's path, owner, times and inode, and whether the source changed since the user started), and the
+inventory of every entry: its parent and name, type, own mode, size, modification and change times, and a file's sha256
+(see the inventory's comment below for how the record stays bounded).
 Neither file is counted among the entries. A file or directory that already had the mark's or the record's name was
-moved aside or removed before this ran (STATE/aside.txt), and each is a note here.
+moved aside or removed before this ran (STATE/aside.txt), and each is a note here. Each entry's mode in the inventory is its own, the one
+STATE/before.jsonl holds, not the one the first step gave it for the copy.
 """
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -393,30 +606,32 @@ STATE, ARCHIVES, PACK_SECONDS = sys.argv[5], sys.argv[6], float(sys.argv[7])
 ROUNDS, LEFT, STARTED, FIXER_STATUS = (int(value) if value.strip().isdigit() else -1 for value in (sys.argv[8:12] + ["", "", "", ""])[:4])
 MARK = os.path.join(ROOT, ".manifest")
 RECORD = os.path.join(ROOT, ".manifest.json")
-SPARE_INODES = 16
-HASH_SECONDS = 240
 FIXER_SECONDS = 120
 notes, links, files = [], [], set()
 listing = {}
 digests = {}
 entries = size = 0
-hashing_started = time.monotonic()
-hashing_complete = True
 
 
 class Refuse(Exception):
     pass
 
 
-def digest(name, fd, inode):
-    """The sha256 of the regular file `name` in the directory open as `fd`, never following a link;
-    once per inode (hard links share it), and None once HASH_SECONDS of hashing are spent."""
-    global hashing_complete
+def digest(name: str, fd: int, inode: tuple[int, int]) -> str:
+    """Hash a regular file completely for walk, reusing a successful read of its inode.
+
+    Args:
+        name: File name relative to the already-open directory.
+        fd: Directory descriptor owned by walk; it remains open on return.
+        inode: Device and inode from the quiescent tree's non-following stat.
+    Returns:
+        The complete file's SHA-256 digest. Hard-linked names share the cached value.
+    Raises:
+        OSError: Opening or reading failed. No partial digest is cached, so the
+            outer measurement retry reads the file again before marking success.
+    """
     if inode in digests:
         return digests[inode]
-    if time.monotonic() - hashing_started > HASH_SECONDS:
-        hashing_complete = False
-        return None
     handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
     try:
         value = hashlib.sha256()
@@ -435,17 +650,18 @@ def walk(fd, rel):
         names = []
         for entry in found:
             names.append(entry.name)
-            if entries + len(names) > LIMIT_ENTRIES:
-                raise Refuse(f"it holds more than {LIMIT_ENTRIES:,} entries, the most /app/rebuild may hold")
+            if entries + len(names) >= LIMIT_ENTRIES:
+                raise Refuse(f"it holds {LIMIT_ENTRIES:,} entries or more; /app/rebuild must hold fewer")
     for name in names:
         path = f"{rel}/{name}" if rel else name
         if len(os.fsencode(path)) > LIMIT_PATH:
             raise Refuse(f"it holds a path longer than {LIMIT_PATH:,} bytes, the longest /app/rebuild may hold")
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        item = {"size": info.st_size, "mtime": round(info.st_mtime, 3), "ctime": round(info.st_ctime, 3)}
+        item = {"size": info.st_size, "mode": stat.S_IMODE(info.st_mode), "mtime": round(info.st_mtime, 3),
+                "ctime": round(info.st_ctime, 3)}
         if stat.S_ISLNK(info.st_mode):
             links.append(path)
-            item.update(type="link", target=os.readlink(name, dir_fd=fd))
+            item.update(type="link", target=os.readlink(name, dir_fd=fd), inode=[info.st_dev, info.st_ino])
         elif not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
             os.unlink(name, dir_fd=fd)
             notes.append(f"removed {path}: not a file, a directory or a link")
@@ -456,8 +672,8 @@ def walk(fd, rel):
             if (info.st_dev, info.st_ino) not in files:
                 files.add((info.st_dev, info.st_ino))
                 size += info.st_size
-                if size > LIMIT_BYTES:
-                    raise Refuse(f"it holds more than {LIMIT_BYTES:,} bytes, the most /app/rebuild may hold")
+                if size >= LIMIT_BYTES:
+                    raise Refuse(f"it holds {LIMIT_BYTES:,} bytes or more; /app/rebuild must hold fewer")
             item["sha256"] = digest(name, fd, (info.st_dev, info.st_ino))
         listing[path] = item
         if stat.S_ISDIR(info.st_mode):
@@ -504,6 +720,17 @@ def state_json(name, default):
         return default
 
 
+def state_stream(name):
+    """A state file's lines, one at a time (a listing of every entry is never held whole)."""
+    try:
+        handle = open(os.path.join(STATE, name), errors="backslashreplace")
+    except OSError:
+        return
+    with handle:
+        for line in handle:
+            yield line.rstrip("\n")
+
+
 def state_lines(name):
     try:
         with open(os.path.join(STATE, name), errors="backslashreplace") as text:
@@ -517,78 +744,270 @@ prescan = state_json("prescan.json", {"complete": False, "notes": ["the first li
 notes.extend(f"{name} was already in /app/rebuild and was {what}"
              for name, _, what in (line.partition(" ") for line in state_lines("aside.txt")) if name and what)
 before = {}
-for line in state_lines("before.jsonl"):
+for line in state_stream("before.jsonl"):
     try:
         item = json.loads(line)
         before[item["path"]] = item
     except (ValueError, KeyError, TypeError):
         continue
-reason = None
+# Two ends besides a clean one, kept apart. `reason`: the tree broke a stated rule, measured directly (over the entry,
+# byte or path limit, or without room for another copy when the user finished, below); the tree is refused, taken as
+# empty. `fault`: the machine could not complete the check (an I/O error while listing or
+# packing, a pack that timed out, a permission root could not restore), after TRIES tries where a try is quick; the tree
+# is set aside and the mark says `error`: nothing in it counts, and the fault is the machine's.
+TRIES = 3
+reason = fault = None
 complete = False
+# Both reserved names were moved aside before the fixer ran, so anything under the record's name now is a link the
+# fixer set aside while putting a directory copy in its place, and never put back: the machine's failure.
+left_aside = os.path.lexists(RECORD)
 sys.setrecursionlimit(max(10_000, LIMIT_PATH * 2))
-try:
-    top = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+for attempt in range(1, TRIES + 1):
+    listing.clear()
+    links.clear()
+    files.clear()
+    entries = size = 0
     try:
-        walk(top, "")
-    finally:
-        os.close(top)
-    complete = True
-    for path in links:
-        target = os.readlink(os.path.join(ROOT, path))
-        lexical = os.path.normpath(os.path.join(os.path.dirname(os.path.join(ROOT, path)), target))
-        if os.path.isabs(target) or not inside(lexical) or not inside(os.path.realpath(os.path.join(ROOT, path))):
-            os.unlink(os.path.join(ROOT, path))
-            entries -= 1
-            listing.pop(path, None)
-            notes.append(f"removed {path}: a link that leads outside /app/rebuild")
-    if prescan.get("chmod_failed"):
-        raise Refuse("its permissions could not be restored for its owner")
-except Refuse as refusal:
-    reason = str(refusal)
-except (OSError, RecursionError, ValueError) as exc:
-    reason = f"it could not be measured ({exc.__class__.__name__}: {exc})"
-
-if reason is None:
-    failed = try_pack()
-    if failed is not None:
-        disk = os.statvfs(ARCHIVES)
-        need = size + entries * 1024 + (16 << 20)
-        short = disk.f_bavail * disk.f_frsize < need or disk.f_favail < SPARE_INODES
+        # A killed fixer cannot run finally. Remove only its reserved staging name before applying public limits;
+        # ordinary submitted names, even ones resembling temporary files, still count. A failed cleanup is retried.
+        try:  # a link being replaced, or a copy being made, when the fixer stopped
+            if stat.S_ISDIR(os.lstat(MARK).st_mode):
+                shutil.rmtree(MARK)
+            else:
+                os.unlink(MARK)
+        except FileNotFoundError:
+            pass
+        top = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            with open(os.path.join(STATE, "free-at-start")) as text:  # free blocks, block size, free inodes
-                blocks, block, start_inodes = (int(value) for value in text.read().split()[:3])
-            had_room = blocks * block >= need and start_inodes >= SPARE_INODES
-        except (OSError, ValueError):
-            had_room = False
-        if short and not had_room:
-            notes.append(f"{failed}, for want of room the machine did not have when the user started")
-        else:
-            reason = failed
+            walk(top, "")
+        finally:
+            os.close(top)
+        lost = []
+        for path in links:
+            target = os.readlink(os.path.join(ROOT, path))
+            lexical = os.path.normpath(os.path.join(os.path.dirname(os.path.join(ROOT, path)), target))
+            resolved = os.path.realpath(os.path.join(ROOT, path))
+            if os.path.isabs(target) or not inside(lexical) or not inside(resolved):
+                if inside(resolved):  # the fixer did not make it ready for the copy: its text cannot travel as it is
+                    lost.append(path)
+                    continue
+                try:
+                    source = os.stat(resolved)
+                except FileNotFoundError:
+                    source = None
+                if (source is not None and source.st_uid == 0
+                        and (stat.S_ISREG(source.st_mode) or stat.S_ISDIR(source.st_mode))):
+                    # an installation target the fixer refuses is gone by now: this copy failed or was never made
+                    lost.append(path)
+                    continue
+                os.unlink(os.path.join(ROOT, path))
+                entries -= 1
+                listing.pop(path, None)
+                notes.append(f"removed {path}: a link that leads outside /app/rebuild")
+        complete, fault = True, None
+        if lost:
+            fault = (f"{len(lost)} links could not be made ready for the copy, {lost[0]!r} first (the link fixer "
+                     "ended before them, could not copy the installation files they lead to, or could not keep their text)")
+        break
+    except Refuse as refusal:
+        reason = str(refusal)
+        break
+    except (OSError, RecursionError, ValueError) as exc:
+        fault = f"it could not be measured in {attempt} tries ({exc.__class__.__name__}: {exc})"
+        time.sleep(1)
+if reason is None and left_aside:  # named first: the listing also finds that link, as one not made ready
+    fault = ("a link the link fixer set aside while putting the copy of its target in its place was left there "
+             "(.manifest.json): the fixer ended between the two steps")
+if reason is None and fault is None and prescan.get("chmod_failed"):
+    fault = "its permissions could not be restored for its owner (" + "; ".join(map(str, prescan["chmod_failed"][:3])) + ")"
+
+# The room the brief asks for, from the one measurement taken when the user's processes had ended and before anything of
+# this script's was written (STATE/room-at-exit, see there). Another copy of the directory takes the tree's apparent size
+# in bytes and, in inodes, one per distinct file (hard links once), one per directory and per link, and COPY_OWN_INODES
+# for the copy's own directory and the two records deployment keeps in it; the public entry limit counts every name, and
+# is checked on its own above. The packing and copying also use a few inodes of their own (HOUSEKEEPING_INODES in all):
+# they are recorded beside the room, never a reason to refuse, and a pack that fails for want of them is the machine's.
+# fs-reserve's holding is credit: counted back where it is known to be on the same filesystem, nothing where it is known
+# to be absent or elsewhere, and where a read of it failed, unknown: then it may be anything up to what fs-reserve sets
+# aside (RESERVE_MOST). The tree is refused, naming the rule, only where the room is short even with the credit at its
+# most, so an unknown credit never decides a refusal; the raw room alone may show there is enough. A measurement that
+# cannot be read is unknown: it refuses nothing, and no other figure stands in for it.
+COPY_OWN_INODES = 3
+HOUSEKEEPING_INODES = 8
+RESERVE_MOST = ((64 << 20) + (1 << 20), 1)  # fs-reserve's 64 MB file, its blocks rounded up; one inode
+SPARE_MOST = (1 << 20, 65)  # its spare-inode directory and 64 empty files
+
+
+def credit(line, device, most, inodes_of):
+    """(status, bytes counted, inodes counted, bytes at most, inodes at most) of one part of fs-reserve's holding."""
+    text = line.strip()
+    if text == "absent":
+        return "absent", 0, 0, 0, 0
+    try:
+        values = [int(value) for value in text.split()]
+        if values[0] != device:
+            return "other device", 0, 0, 0, 0
+        counted = inodes_of(values)
+        return "known", counted[0], counted[1], counted[0], counted[1]
+    except (IndexError, ValueError):
+        return "unknown", 0, 0, most[0], most[1]
+
+
+def room_at_exit():
+    lines = state_lines("room-at-exit") + ["", "", "", ""]
+    try:
+        available, block, inodes = (int(value) for value in lines[0].split()[:3])
+        device = int(lines[1])
+    except (IndexError, ValueError):
+        return {"measured": False}
+    reserve = credit(lines[2], device, RESERVE_MOST, lambda values: (values[1] * values[2], 1))
+    spare = credit(lines[3], device, SPARE_MOST, lambda values: (0, 1 + values[1]))
+    return {"measured": True, "raw_bytes": available * block, "raw_inodes": inodes,
+            "credit": {"reserve": reserve[0], "spare_inodes": spare[0],
+                       "bytes": reserve[1] + spare[1], "inodes": reserve[2] + spare[2],
+                       "bytes_at_most": reserve[3] + spare[3], "inodes_at_most": reserve[4] + spare[4]}}
+
+
+room = room_at_exit()
+if reason is None and fault is None and room["measured"]:
+    tree_inodes = len(files) + sum(item["type"] in ("directory", "link") for item in listing.values())
+    copy_inodes = tree_inodes + COPY_OWN_INODES
+    room.update(needed_bytes=size, needed_inodes=copy_inodes, housekeeping_inodes=tree_inodes + HOUSEKEEPING_INODES,
+                public_entries=entries)
+    most_bytes = room["raw_bytes"] + room["credit"]["bytes_at_most"]
+    most_inodes = room["raw_inodes"] + room["credit"]["inodes_at_most"]
+    if most_bytes < size or most_inodes < copy_inodes:
+        reason = (f"there was not room for another copy of it when the user finished: at most {most_bytes:,} bytes and "
+                  f"{most_inodes:,} inodes free, and a copy takes {size:,} bytes and {copy_inodes:,} inodes "
+                  "(leave enough free disk space for another copy of the directory)")
+
+# A failed pack, of whatever kind (an I/O error, a timeout, a full disk or a quota, the archive's own file that cannot be
+# made), is the machine's failure and never the user's: nothing here can say whose writes took the room it found gone. It
+# is tried again where there is time, and then the mark says `error`.
+if reason is None and fault is None:
+    pack_started = time.monotonic()
+    for attempt in range(1, TRIES + 1):
+        failed = try_pack()
+        if failed is None:
+            fault = None
+            break
+        fault = f"{failed} in {attempt} tries"
+        if time.monotonic() - pack_started > PACK_SECONDS / 2:  # no time for another: FINAL_SECONDS bounds this step
+            break
+        time.sleep(1)
 
 # The link fixer's changes: the copies first, each flagged when its source lies outside /app/rebuild (every copy does)
-# or changed since the user started; then the refusals and the rest. A fixer stopped by its time limit is noted: what
-# it had not reached is removed below as a link that leads outside, and a copy it was making may be incomplete.
+# or changed since the user started; then the refusals and the rest. A fixer stopped by its time limit is noted: a link
+# it had not reached is removed above where it leads outside to anything but the installation, and is the machine's
+# failure where it leads to the installation or resolves inside; a copy it was making is discarded, never published.
 started = next((int(line.split()[0]) for line in state_lines("started") if line.split() and line.split()[0].isdigit()), None)
-changes = []
-for line in state_lines("fixer.jsonl"):
+FIXER_LOG, FIXER_TEXTS = os.path.join(STATE, "fixer.jsonl"), os.path.join(STATE, "fixer-texts.bin")
+
+
+def fixer_changes(group, every=False):
+    """The link fixer's changes of one group, in the order they were made, read a line at a time from its log (the log is
+    never held whole): "refused" (dropped links, told first: a silent 0 otherwise), "copied", or None for the rest."""
     try:
-        change = json.loads(line)
-    except ValueError:
-        changes.append({"kind": "failed", "note": f"an unreadable line from the link fixer: {line[:200]}"})
-        continue
-    if "source" in change:
-        change["outside_tree"] = not inside(os.path.realpath(change["source"]))
-        latest = max(change.get("source_latest_ctime", 0), change.get("source_latest_mtime", 0), change.get("source_ctime", 0),
-                     change.get("source_mtime", 0))
-        change["changed_since_start"] = None if started is None else latest >= started
-    changes.append(change)
-changes.sort(key=lambda change: {"refused": 0, "copied": 1}.get(change.get("kind"), 2))  # dropped links first: a silent 0 otherwise
-fixer_notes = [str(change.get("note", "")) for change in changes if change.get("note")]
+        handle = open(FIXER_LOG, "rb")
+    except OSError:
+        return
+    with handle:
+        for raw in handle:
+            line = raw.decode("ascii", "backslashreplace").rstrip("\n")
+            if not line:
+                continue
+            try:
+                change = json.loads(line)
+                if not isinstance(change, dict):
+                    raise ValueError
+            except ValueError:
+                change = {"kind": "failed", "note": f"an unreadable line from the link fixer: {line[:200]}"}
+            kind = change.get("kind")
+            if kind == "relinking" and not every:
+                continue  # recovery evidence; only completed changes belong in the notes
+            if every or {"refused": "refused", "copied": "copied"}.get(kind) == group:
+                if "source" in change:
+                    change["outside_tree"] = not inside(os.path.realpath(str(change["source"])))
+                    latest = max(change.get("source_latest_ctime", 0), change.get("source_latest_mtime", 0),
+                                 change.get("source_ctime", 0), change.get("source_mtime", 0))
+                    change["changed_since_start"] = None if started is None else latest >= started
+                yield change
+
+
+def told():
+    """Every change, in the order the record and the mark tell them."""
+    for group in ("refused", "copied", None):
+        yield from fixer_changes(group)
+
+
+def fixer_notes():
+    return (str(change["note"]) for change in told() if change.get("note"))
+
+
+# One pass over the log: how many changes of each kind, and for each link the fixer rewrote for the copy, where its own
+# text is in FIXER_TEXTS (its first change) and the sha256 of the text it was left with (its last), kept on the entry.
+# A text that cannot be carried exactly is the machine's failure: the mark says `error`, and nothing of the tree counts.
+TEXT_MOST = 4095  # bytes in a link's text, at most: the kernel's PATH_MAX (4,096) less the terminating NUL
+copies_total = links_total = 0
+for change in fixer_changes(None, every=True):
+    if change.get("kind") == "copied":
+        copies_total += 1
+    elif change.get("kind") != "relinking":
+        links_total += 1
+    item = listing.get(change.get("path")) if change.get("kind") in ("relinking", "relinked") else None
+    if item is not None:
+        first = item.get("relinked")
+        item["relinked"] = (first[0] if first else change.get("was_at"), first[1] if first else change.get("was_bytes"),
+                            change.get("now_sha256"))
+if reason is None and fault is None:
+    for path, item in listing.items():  # only the fixer changes a link once the user has finished, and it says so
+        earlier = before.get(path)
+        if (item["type"] == "link" and "relinked" not in item and earlier is not None and earlier.get("type") == "link"
+                and (earlier.get("inode"), earlier.get("size"), earlier.get("mtime"), earlier.get("ctime"))
+                != (item["inode"], item["size"], item["mtime"], item["ctime"])):
+            fault = f"the link {path!r} changed after the user finished, with no record of its own text"
+            break
+carried_count = carried_bytes = 0
+carried_digest = hashlib.sha256()
+
+
+def carried_texts():
+    """The own text of each link rewritten for the copy, in the listing's order, read from FIXER_TEXTS one at a time."""
+    with open(FIXER_TEXTS, "rb") as spool:
+        for path, item in listing.items():
+            if "relinked" in item:
+                at, length, _ = item["relinked"]
+                text = os.pread(spool.fileno(), length, at)
+                if len(text) != length or b"\0" in text:
+                    raise ValueError(f"the text of {path!r}, a link rewritten for the copy, is not as the fixer kept it")
+                yield text
+
+
+if reason is None and fault is None:
+    try:
+        for path, item in listing.items():
+            if "relinked" in item:
+                at, length, now = item["relinked"]
+                if (item["type"] != "link" or now != hashlib.sha256(os.fsencode(item["target"])).hexdigest()
+                        or type(at) is not int or at < 0 or type(length) is not int or not 0 < length <= TEXT_MOST):
+                    raise ValueError(f"the text of {path!r}, a link rewritten for the copy, cannot be carried exactly")
+        for text in carried_texts() if any("relinked" in item for item in listing.values()) else ():  # read once here,
+            # so that a text that cannot be read fails before the mark
+            carried_count += 1
+            carried_bytes += len(text)
+            carried_digest.update(text)
+    except (OSError, ValueError) as exc:
+        fault = str(exc) if isinstance(exc, ValueError) else f"the rewritten links' own texts could not be read ({exc})"
+if reason is not None or fault is not None:
+    for item in listing.values():
+        item.pop("relinked", None)
+    carried_count = carried_bytes = 0
+    carried_digest = hashlib.sha256()
 if FIXER_STATUS == 124:
     notes.append(f"the link fixer was stopped after {FIXER_SECONDS} s; copies may be incomplete")
 elif FIXER_STATUS != 0:
     notes.append(f"the link fixer ended with status {FIXER_STATUS}")
-# The entries' times as they were when the user finished; later changes (chmod, the fixer) are flagged.
+# The entries' times and modes as they were when the user finished; later changes (chmod, the fixer) are flagged.
 changed_entries = 0
 for path, item in listing.items():
     earlier = before.get(path)
@@ -599,34 +1018,124 @@ for path, item in listing.items():
         item["ctime_now"], item["mtime_now"] = item["ctime"], item["mtime"]
         item["changed_after_listing"] = True
         changed_entries += 1
+    if isinstance(earlier.get("mode"), int) and earlier["mode"] != item["mode"]:
+        item["mode"] = earlier["mode"]
     item["mtime"], item["ctime"] = earlier["mtime"], earlier["ctime"]
 
 lines = [f"manifest {entries} {size}"]
-if reason is not None:
-    os.rename(ROOT, os.path.join(os.path.dirname(ROOT), f".refused.{os.urandom(6).hex()}"))
-    os.mkdir(ROOT)
+if reason is not None or fault is not None:
+    # The tree is set aside entry by entry: /app/rebuild itself comes from the image, and an overlay filesystem refuses
+    # to rename a directory of a lower layer (EXDEV), while what the user made in it can be moved.
+    aside = os.path.join(os.path.dirname(ROOT), f".{'refused' if reason is not None else 'unchecked'}.{os.urandom(6).hex()}")
+    os.mkdir(aside, 0o700)
+    for name in os.listdir(ROOT):
+        os.rename(os.path.join(ROOT, name), os.path.join(aside, name))
     os.chmod(ROOT, 0o777)
-    lines = ["refused", f"{reason}: it was not copied"]
+    lines = (["refused", f"{reason}: it was not copied"] if reason is not None
+             else ["error", f"{fault}: the machine could not complete the check, so the tree was not copied"])
 status = state_json("status.json", {"error": "the status record is missing"})
-if not hashing_complete:
-    notes.append(f"files were hashed for {HASH_SECONDS} s; the rest are listed without a hash")
 reaper = state_lines("reaper.txt")[-20:]
-record = dict(status, kill_rounds=ROUNDS, processes_left=LEFT, manifest_started=STARTED, started=started,
-              reaper_log=reaper, ended_by_reaper=any(" fired after " in line for line in reaper),
-              fixer_status=FIXER_STATUS, fixer_timed_out=FIXER_STATUS == 124,
-              manifest=lines[0], listing_complete=complete, hashing_complete=hashing_complete,
-              prescan_complete=bool(prescan.get("complete")), changed_entries=changed_entries,
-              copies=[change for change in changes if change.get("kind") == "copied"],
-              links=[change for change in changes if change.get("kind") != "copied"],
-              notes=fixer_notes + notes + [str(note) for note in prescan.get("notes", [])],
-              entries=[dict(item, path=path) for path, item in sorted(listing.items())])
-descriptor = os.open(RECORD, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-with os.fdopen(descriptor, "w", errors="backslashreplace") as out:
-    json.dump(record, out, separators=(",", ":"))
-descriptor = os.open(MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+compiler = state_lines("compiler-check.txt")[:6]
+# The inventory: one row per entry, in walk order (a directory before what it holds), naming each entry by its parent's
+# row and its own name rather than by its whole path: [parent row or -1, name, f|d|l, own mode, a file's size or 0, mtime,
+# ctime, content, times]. The content binds what arrives to what was here: every regular file's complete sha256,
+# a link's sha256 of the text it is copied with, and for a link the fixer rewrote for the copy [that sha256, the length
+# of its own text], whose text goes in the mark after its notes and a NUL byte, every such text in row order with nothing
+# between them; `link_texts` holds their count, bytes and sha256. A text has at most TEXT_MOST bytes and there are fewer
+# than LIMIT_ENTRIES links, so they take under 819 MB in all, which no limit here cuts short; the mark is
+# read for its notes only up to the NUL. `times` is 0, 1 where they changed after the first listing (the ones kept are
+# the first listing's), or 2 where the entry was made after it. A name is written as it is where it is printable ASCII without a quote or a backslash, and
+# otherwise as [its bytes in hex]: at most 255 bytes, so at most 514 bytes in the record, and the record is ASCII.
+# A row is then under 670 bytes, fewer than LIMIT_ENTRIES rows under 134 MB, and the lists of changes and notes keep
+# what fits in LIST_BYTES each with their totals (the mark keeps every note); with the processes (500 commands of at
+# most 1,000 characters) and provenance's result (20 paths of at most 1,000 characters, 50 log lines of 300), every
+# tree within the limits gives a record under 180 MB, which is read in full where it is used (RECORD_LIMIT, 192 MiB).
+LIST_BYTES = 4 << 20
+LINE_CHARS = 1000
+
+
+def plain(name):
+    return name.isascii() and name.isprintable() and '"' not in name and "\\" not in name
+
+
+def within(items):
+    kept, used = [], 0
+    for item in items:
+        used += len(json.dumps(item, separators=(",", ":"))) + 1
+        if used > LIST_BYTES:
+            break
+        kept.append(item)
+    return kept
+
+
+def content(path, item):
+    if item["type"] == "file":
+        return item.get("sha256")
+    if item["type"] != "link":
+        return None
+    digest_of_text = hashlib.sha256(os.fsencode(item["target"])).hexdigest()
+    return [digest_of_text, item["relinked"][1]] if "relinked" in item else digest_of_text
+
+
+order = list(listing)
+row_of = {path: number for number, path in enumerate(order)}
+codes = {"file": "f", "directory": "d", "link": "l"}
+rows = []
+for path in order:
+    item = listing[path]
+    parent, _, name = path.rpartition("/")
+    rows.append([row_of[parent] if parent else -1, name if plain(name) else [os.fsencode(name).hex()], codes[item["type"]],
+                 item["mode"], item["size"] if item["type"] == "file" else 0, item["mtime"], item["ctime"], content(path, item),
+                 2 if item.get("times") else 1 if item.get("changed_after_listing") else 0])
 prescan_notes = [str(note) for note in prescan.get("notes", [])]
-with os.fdopen(descriptor, "w", errors="backslashreplace") as mark:
-    mark.write("\n".join(lines + fixer_notes + notes + prescan_notes) + "\n")
-for line in lines[1:] + fixer_notes + notes + prescan_notes:
+notes_total = sum(1 for _ in fixer_notes()) + len(notes) + len(prescan_notes)
+latest = lambda key: max((item[key] for item in listing.values() if isinstance(item.get(key), (int, float))), default=None)
+record = dict(status, kill_rounds=ROUNDS, processes_left=LEFT, manifest_started=STARTED, started=started,
+              reaper_log=[line[:LINE_CHARS] for line in reaper],
+              ended_by_reaper=any(" fired after " in line for line in reaper),
+              compiler_check=[line[:LINE_CHARS] for line in compiler],
+              fixer_status=FIXER_STATUS, fixer_timed_out=FIXER_STATUS == 124,
+              manifest=lines[0], listing_complete=complete, hashing_complete=complete,
+              prescan_complete=bool(prescan.get("complete")), changed_entries=changed_entries,
+              copies=within(fixer_changes("copied")), copies_total=copies_total,
+              links=within(change for group in ("refused", None) for change in fixer_changes(group)), links_total=links_total,
+              notes=within(__import__("itertools").chain(fixer_notes(), notes, prescan_notes)), notes_total=notes_total,
+              entry_count=len(rows), latest_ctime=latest("ctime"), latest_mtime=latest("mtime"),
+              goose=dict(listing["goose"], path="goose") if "goose" in listing else None,
+              room_at_exit=room,
+              provenance=state_json("provenance.json", {"decision": "incomplete",
+                                                        "incomplete": ["the provenance check left no result"]}),
+              root=ROOT, inventory={"format": "inventory-2", "rows": rows},
+              link_texts={"count": carried_count, "bytes": carried_bytes, "sha256": carried_digest.hexdigest()})
+# The mark first: it is what the copy needs, and a record that cannot be written (no room left) must not cost it.
+descriptor = os.open(MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+told_lines = lambda: __import__("itertools").chain(lines[1:], fixer_notes(), notes, prescan_notes)
+with os.fdopen(descriptor, "wb") as mark:  # a line at a time: nothing here is held whole
+    for line in __import__("itertools").chain(lines[:1], told_lines()):
+        mark.write((line + "\n").encode("utf-8", "backslashreplace"))
+    if carried_count:  # the texts of the links rewritten for the copy, after the notes (which never hold a NUL)
+        mark.write(b"\0")
+        check = hashlib.sha256()
+        for text in carried_texts():
+            check.update(text)
+            mark.write(text)
+        if check.hexdigest() != carried_digest.hexdigest():
+            raise SystemExit("the rewritten links' own texts changed while the mark was written")
+try:
+    descriptor = os.open(RECORD, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "w", encoding="ascii") as out:
+        json.dump(record, out, separators=(",", ":"))  # ensure_ascii: every character outside ASCII is escaped
+except OSError as exc:
+    print(f"the record could not be written: {exc.strerror}", flush=True)
+for line in told_lines():
     print(line.encode(errors="backslashreplace").decode(), flush=True)
 EOF
+final_status=$?
+# A check that left no mark is the machine's failure, never the user's: the mark says `error`, never `refused`.
+if [ ! -f /app/rebuild/.manifest ] || [ -L /app/rebuild/.manifest ]; then
+  aside="/app/.unchecked.$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+  mv -- /app/rebuild "$aside" 2>/dev/null || :
+  mkdir -p /app/rebuild && chmod 0777 /app/rebuild
+  printf 'error\nthe check before the copy did not finish (status %s): the tree was not copied\n' "$final_status" > /app/rebuild/.manifest
+  echo "the check before the copy did not finish (status $final_status): the tree was not copied"
+fi

@@ -9,8 +9,8 @@
 # taken from the seconds since boot, which the shell reads without starting anything. Where pgrep and pkill cannot be
 # started when the time has come, the shell's own kill goes to each process of the user found under PROC.
 # usage: proc-reaper        arms the sleeper        proc-reaper run        the sleeper itself
-AFTER_SECONDS=${REAPER_AFTER_SECONDS:-43200}
-case $AFTER_SECONDS in ''|*[!0-9]*|0?*) AFTER_SECONDS=43200 ;; esac   # digits, and no leading zero: arithmetic would read it as octal
+AFTER_SECONDS=${REAPER_AFTER_SECONDS:-43320}
+case $AFTER_SECONDS in ''|*[!0-9]*|0?*) AFTER_SECONDS=43320 ;; esac   # digits, and no leading zero: arithmetic would read it as octal
 WHO=${REAPER_USER:-dev}                  # the user, by name or by number
 SELECT=${REAPER_SELECT:--u $WHO}         # pgrep/pkill selection of the processes to end
 LOG=${REAPER_LOG:-/var/log/proc-reaper.log}

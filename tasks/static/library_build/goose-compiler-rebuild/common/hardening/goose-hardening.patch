@@ -444,3 +444,19 @@ index 7f8395c..4f3707f 100644
      dest.clear();
      for (size_t got = 0;;) {
          dest.resize(std::max<size_t>(got * 2, 1 << 16));
+diff --git a/src/process.cpp b/src/process.cpp
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -32,6 +32,12 @@
+ 
+ ProcessResult RunProcess(const vector<string> &argv, const string &cwd, bool echo) {
+     ProcessResult r;
++    // Hardened build: no other program is started (a C compiler, cmake, git). It would run with this process's
++    // group, which nothing but the compiler itself may hold.
++    if (!argv.empty()) {
++        r.output = "starting other programs is not available in this build";
++        return r;
++    }
+     vector<const char *> args;
+     for (auto &a : argv) args.push_back(a.c_str());
+     args.push_back(nullptr);
