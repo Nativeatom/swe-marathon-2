@@ -10,6 +10,8 @@ def initialize(db_path: str) -> None:
     with sqlite3.connect(db_path) as db:
         db.executescript('''CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY,channel_id INTEGER,title TEXT,status TEXT,metadata TEXT,error TEXT);
         CREATE TABLE IF NOT EXISTS lives(id INTEGER PRIMARY KEY,channel_id INTEGER,title TEXT);''')
+        columns={row[1] for row in db.execute('PRAGMA table_info(videos)')}
+        if 'privacy' not in columns: db.execute("ALTER TABLE videos ADD COLUMN privacy TEXT NOT NULL DEFAULT 'public'")
         db.execute("UPDATE videos SET status='failed',error='Processing interrupted by restart' WHERE status IN ('queued','processing')")
 
 
@@ -26,7 +28,7 @@ def process_video(db_path: str, directory: Path, video_id: str) -> None:
         video = next(s for s in data['streams'] if s['codec_type']=='video')
         audio = next((s for s in data['streams'] if s['codec_type']=='audio'),None)
         metadata = {'duration':float(data['format']['duration']),'width':video['width'],'height':video['height'],'video_codec':video['codec_name'],'audio_codec':audio['codec_name'] if audio else None,'has_audio':bool(audio)}
-        subprocess.run(['ffmpeg','-v','error','-xerror','-y','-protocol_whitelist','file,pipe','-i',str(directory/'source'),'-map','0:v:0','-map','0:a:0?','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',str(directory/'video.mp4')],capture_output=True,check=True,timeout=180)
+        subprocess.run(['ffmpeg','-v','error','-xerror','-y','-protocol_whitelist','file,pipe','-i',str(directory/'source'),'-map','0:v:0','-map','0:a:0?','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:v','libx264','-threads','4','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',str(directory/'video.mp4')],capture_output=True,check=True,timeout=14400)
         subprocess.run(['ffmpeg','-v','error','-y','-i',str(directory/'video.mp4'),'-frames:v','1','-threads','1',str(directory/'thumbnail.jpg')],capture_output=True,check=True,timeout=30)
         update('ready',metadata)
     except (subprocess.SubprocessError,ValueError,KeyError,StopIteration,OSError):

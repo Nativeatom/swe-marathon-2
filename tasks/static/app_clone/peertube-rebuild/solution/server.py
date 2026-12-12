@@ -1,6 +1,9 @@
 """Offline authentication service using Python's standard library and SQLite."""
 import argparse
 import base64
+import shutil
+import socket
+from urllib.parse import urlsplit, parse_qs
 import binascii
 import html
 import uuid
@@ -96,13 +99,38 @@ def video_json(row: sqlite3.Row) -> dict:
     """Expose structured metadata and only publish media URLs for ready videos."""
     result = dict(row)
     result['metadata'] = json.loads(result['metadata'])
+    result['privacy'] = row['privacy'] if 'privacy' in row.keys() else 'public'
     result['media_url'] = '/api/videos/'+row['id']+'/media' if row['status']=='ready' else None
     result['thumbnail_url'] = '/api/videos/'+row['id']+'/thumbnail' if row['status']=='ready' else None
     return result
 
 
+def can_view(db: sqlite3.Connection,row: sqlite3.Row,token: str) -> bool:
+    """Allow anonymous access to public videos and owner access to private videos."""
+    if row['privacy']=='public': return True
+    if not token: return False
+    user=db.execute('SELECT user_id FROM sessions WHERE token=? AND expires>?',(token_hash(token),time.time())).fetchone()
+    owner=db.execute('SELECT owner_id FROM channels WHERE id=?',(row['channel_id'],)).fetchone()
+    return bool(user and owner and user['user_id']==owner['owner_id'])
+
+
+def watch_page(video: dict,ready: bool) -> str:
+    """Render a browser-native HTML5 player and visible video metadata."""
+    title=html.escape(video['title'])
+    if not ready: return '<!doctype html><meta charset="utf-8"><h1>'+title+'</h1><p>Processing: '+html.escape(video['status'])+'</p>'
+    return '<!doctype html><meta charset="utf-8"><title>'+title+'</title><h1>'+title+'</h1><p>Duration: <span id="duration">'+str(video['metadata']['duration'])+'</span> seconds · '+str(video['metadata']['width'])+'×'+str(video['metadata']['height'])+'</p><video id="player" controls preload="metadata" src="/api/videos/'+video['id']+'/media"></video>'
+
+
 def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, server: ThreadingHTTPServer) -> tuple | None:
     """Route channel listings, public pages, uploads, and owner-controlled media."""
+    watch = re.fullmatch(r'/videos/([a-f0-9]{32})',path)
+    if watch and method=='GET':
+        row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(watch[1],)).fetchone()
+        if not row: raise Failure(404,'Video not found')
+        if not can_view(db,row,token): raise Failure(404,'Video not found')
+        video=video_json(row)
+        if row['status']!='ready': return 200, ('text/html; charset=utf-8',watch_page(video,ready=False).encode())
+        return 200, ('text/html; charset=utf-8',watch_page(video,ready=True).encode())
     page = re.fullmatch(r'/channels/([1-9][0-9]*)',path)
     if page and method=='GET':
         row = db.execute('SELECT * FROM channels WHERE id=?',(int(page[1]),)).fetchone()
@@ -115,8 +143,11 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         cid, kind = int(channel[1]),channel[2]
         if method=='GET':
             if not db.execute('SELECT id FROM channels WHERE id=?',(cid,)).fetchone(): raise Failure(404,'Channel not found')
-            rows = db.execute('SELECT * FROM '+kind+' WHERE channel_id=? ORDER BY id',(cid,)).fetchall()
-            return 200, {'data':[video_json(r) if kind=='videos' else dict(r) for r in rows]}
+            if kind=='lives':
+                return 200, {'data':[dict(r) for r in db.execute('SELECT * FROM lives WHERE channel_id=? ORDER BY id',(cid,)).fetchall()]}
+            rows = db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.channel_id=? ORDER BY videos.id',(cid,)).fetchall()
+            viewer=authenticated(db,token) if token else None
+            return 200, {'data':[video_json(r) for r in rows if kind!='videos' or r['privacy']=='public' or r['owner_id'] == viewer] if kind=='videos' else [dict(r) for r in rows]}
         if method=='POST':
             owned_channel(db,cid,token)
             fields(body,{'title','data_base64'} if kind=='videos' else {'title'})
@@ -131,26 +162,32 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             directory=server.media_root/vid
             directory.mkdir()
             (directory/'source').write_bytes(raw)
-            db.execute('INSERT INTO videos VALUES(?,?,?,?,?,?)',(vid,cid,body['title'],'queued','{}',''))
+            db.execute('INSERT INTO videos(id,channel_id,title,status,metadata,error,privacy) VALUES(?,?,?,?,?,?,?)',(vid,cid,body['title'],'queued','{}','','public'))
             db.commit()
             server.pool.submit(process_video,server.db_path,directory,vid)
             return 202, {'id':vid,'channel_id':cid,'title':body['title'],'status':'queued'}
     video=re.fullmatch(r'/api/videos/([a-f0-9]{32})(?:/(media|thumbnail))?',path)
     if video:
-        row=db.execute('SELECT * FROM videos WHERE id=?',(video[1],)).fetchone()
+        row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(video[1],)).fetchone()
         if not row: raise Failure(404,'Video not found')
         if method=='GET':
+            if not can_view(db,row,token): raise Failure(404,'Video not found')
             if not video[2]: return 200,video_json(row)
             if row['status']!='ready': raise Failure(404,'Media not ready')
             filename,ctype=('video.mp4','video/mp4') if video[2]=='media' else ('thumbnail.jpg','image/jpeg')
-            return 200,(ctype,(server.media_root/video[1]/filename).read_bytes())
+            return 200,(ctype,server.media_root/video[1]/filename)
         if video[2]: raise Failure(404,'Not found')
-        if method in ('PATCH','DELETE'):
+        if method in ('PATCH','DELETE','PUT'):
             owned_channel(db,row['channel_id'],token)
             if method=='DELETE':
                 db.execute('DELETE FROM videos WHERE id=?',(row['id'],))
                 return 204,{}
-            fields(body,{'title'})
+            fields(body,{'title','privacy'} if method=='PUT' else {'title'})
+            if method=='PUT':
+                if body['privacy'] not in ('public','private'): raise Failure(400,'Invalid privacy')
+                db.execute('UPDATE videos SET privacy=? WHERE id=?',(body['privacy'],row['id']))
+                row=db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone()
+                return 200,video_json(row)
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
             db.execute('UPDATE videos SET title=? WHERE id=?',(body['title'],row['id']))
             return 200,video_json(db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone())
@@ -162,6 +199,9 @@ class Handler(BaseHTTPRequestHandler):
     def handle_request(self) -> None:
         """Parse input, commit successful operations, and render a JSON response."""
         try:
+            if self.command == 'POST' and urlsplit(self.path).path.endswith('/upload'):
+                self.stream_upload()
+                return
             length = int(self.headers.get('Content-Length','0'))
             if not 0 <= length <= 32*1024*1024: raise Failure(400,'Invalid body length')
             body = json.loads(self.rfile.read(length)) if length else {}
@@ -179,13 +219,90 @@ class Handler(BaseHTTPRequestHandler):
             content_type, data = result
         else:
             data = json.dumps(result).encode() if status != 204 else b''
+        if isinstance(data, Path):
+            size=data.stat().st_size
+            start,end=0,size-1
+            range_header=self.headers.get('Range','')
+            if range_header:
+                found=re.fullmatch(r'bytes=(\d*)-(\d*)',range_header)
+                if not found: raise Failure(416,'Invalid range')
+                if found[1]: start=int(found[1]); end=min(int(found[2]) if found[2] else end,end)
+                elif found[2]: start=max(0,size-int(found[2]))
+                if start> end or start>=size: self.send_response(416); self.send_header('Content-Range',f'bytes */{size}'); self.end_headers(); return
+                status=206
+            with data.open('rb') as source:
+                source.seek(start)
+                self.send_response(status)
+                self.send_header('Content-Type',content_type)
+                self.send_header('Accept-Ranges','bytes')
+                self.send_header('Content-Length',str(end-start+1))
+                if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+                self.end_headers()
+                remaining=end-start+1
+                while remaining:
+                    chunk=source.read(min(1024*1024,remaining))
+                    if not chunk:break
+                    self.wfile.write(chunk);remaining-=len(chunk)
+            return
         self.send_response(status)
         self.send_header('Content-Type',content_type)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.end_headers()
         self.wfile.write(data)
-    do_GET = do_POST = do_PATCH = do_DELETE = handle_request
+    def stream_upload(self) -> None:
+        """Authenticate before streaming a bounded binary body to a private staging file.
+
+        Content-Length is required. Short transfers and socket timeouts remove
+        staging data; only complete uploads become visible processing jobs.
+        Persist the same video ID used by the response, media directory and worker.
+        """
+        parsed=urlsplit(self.path)
+        match=re.fullmatch(r'/api/channels/([1-9][0-9]*)/upload',parsed.path)
+        if not match: raise Failure(404,'Not found')
+        params=parse_qs(parsed.query,keep_blank_values=True)
+        if set(params)!={'title'} or len(params['title'])!=1: raise Failure(400,'Expected title query parameter')
+        title=params['title'][0]
+        if not title.strip() or len(title)>200: raise Failure(400,'Invalid title')
+        if self.headers.get('Transfer-Encoding'): raise Failure(400,'Use Content-Length')
+        lengths=self.headers.get_all('Content-Length',[])
+        if len(lengths)!=1: raise Failure(411,'Content-Length required')
+        length=int(lengths[0])
+        if length<=0: raise Failure(400,'Empty upload')
+        if length>16*1024**3: raise Failure(413,'Maximum upload is 16 GiB')
+        if self.headers.get('Content-Type','').split(';')[0]!='application/octet-stream': raise Failure(415,'Expected application/octet-stream')
+        auth=self.headers.get('Authorization','')
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        with sqlite3.connect(self.server.db_path,timeout=20) as db:
+            db.row_factory=sqlite3.Row
+            owned_channel(db,int(match[1]),token)
+        vid=uuid.uuid4().hex
+        directory=self.server.media_root/vid
+        directory.mkdir()
+        remaining=length
+        self.connection.settimeout(60)
+        try:
+            with (directory/'source.part').open('wb') as target:
+                while remaining:
+                    chunk=self.rfile.read(min(1024*1024,remaining))
+                    if not chunk: raise Failure(400,'Incomplete upload')
+                    target.write(chunk)
+                    remaining-=len(chunk)
+            (directory/'source.part').rename(directory/'source')
+            with sqlite3.connect(self.server.db_path,timeout=20) as db:
+                db.execute('INSERT INTO videos(id,channel_id,title,status,metadata,error,privacy) VALUES(?,?,?,?,?,?,?)',(vid,int(match[1]),title,'queued','{}','','public'))
+        except (OSError,Failure,sqlite3.Error):
+            shutil.rmtree(directory,ignore_errors=True)
+            raise Failure(400,'Upload interrupted or storage unavailable')
+        self.server.pool.submit(process_video,self.server.db_path,directory,vid)
+        data=json.dumps({'id':vid,'channel_id':int(match[1]),'title':title,'status':'queued'}).encode()
+        self.send_response(202)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = handle_request
 
 
 if __name__ == '__main__':

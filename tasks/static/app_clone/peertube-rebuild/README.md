@@ -36,3 +36,19 @@ Validation executed on AWS: bash tests/test.sh passed all 26 assertions, includi
 
 ### 2026-12-12 — Channel and media milestone
 Implemented sections 6–7: public escaped channel pages, scoped video/live resource listings, owner-controlled uploads, asynchronous FFprobe/FFmpeg processing, metadata updates, thumbnails and deletion. Actual AWS test.sh execution passed 26 authentication assertions and 24 channel/media assertions. Evidence: experiment/full-results.log and experiment/media-results.json. Human-readable case explanations: verification-guide.html. Tests independently decode outputs and inspect pixel/audio content. Channel metadata currently means name; live resources do not implement ingestion. Deletion removes API access but defers disk garbage collection. This supersedes the earlier media-not-implemented note. Harbor packaging and real browser playback remain unverified.
+
+### 2026-12-12 — Playback GET and upload identity fix
+
+Reproduced verify_playback.py failing at public after restart: the test had made the video private and then requested it anonymously. Corrected the restart checks to require 404 for anonymous/non-owner requests and 200 with preserved private metadata and media for the owner. Public access is checked after an explicit privacy update.
+
+Fixed binary uploads omitting videos.id from INSERT: the persisted ID now matches the response, worker and media directory. Added HTTP regression checks for immediate lookup, processing, playback and persistence across restart. Also fixed the existing live listing regression, which queried videos instead of lives. Added playback checks to tests/test.sh.
+
+AWS validation passed: bash tests/test.sh (authentication, channel/media, playback) and python3 tests/verify_upload_boundaries.py. Evidence: experiment/playback-fix-regression.log and experiment/playback-results.json. Tests use isolated temporary databases and generated clips; no existing media database was changed. Browser interaction and full-length movie retranscoding were not tested in this fix.
+
+### 2026-12-12 — Real-video verification paused
+
+Uploaded the complete 2.96 GB Big Buck Bunny source, verified its stored hash and metadata GET identity, completed transcoding and downloaded the output. Paused at the user's request during the first full FFmpeg decode; restart playback checks remain pending. Processes were stopped and artifacts retained. See REAL_VIDEO_VERIFICATION.md for evidence and resume commands; scripts/verify_real_video.sh defaults to one complete video. Confirmed experiment/ is Git-ignored and contains no tracked files. No complete real-video PASS is claimed.
+
+### 2026-12-12 — Complete real-video restart verification
+
+Resumed the paused acceptance run and retested one complete original file, big_buck_bunny.webm (2,964,839,055 bytes), from upload through transcoding, two complete HTTP media downloads, independent FFmpeg full decodes, and process restart. The wrapper exited 0 after 640.86 seconds. All A1–A12 checks in REAL_VIDEO_VERIFICATION.md passed for this video; experiment/large-upload-results.json contains exactly one PASS. The video kept the 4000×2250 dimensions and 634.553-second source duration within 0.014 seconds. The restart preserved metadata and media bytes; watch HTML, JPEG thumbnail, and middle-of-file Range response passed. Evidence: experiment/real-video-restart-20261212T112426Z.log, experiment/full-videos/server.log, and experiment/large-upload-results.json. No test service, verification process, or FFmpeg process remained. experiment/ is ignored and has no tracked files; the index is empty. Browser interaction, pause, and audiovisual sync remain unverified. No product code was changed in this run.

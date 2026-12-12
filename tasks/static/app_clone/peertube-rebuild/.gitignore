@@ -1,3 +1,6 @@
 experiment/
 __pycache__/
 *.sqlite3
+*.log
+*/verification-guide.html
+*/experiment/
