@@ -1,7 +1,7 @@
 #!/bin/sh
 # Hardens a Goose source tree before it is built: applies goose-hardening.patch, which sits
 # beside this script, and removes the os and ffi modules from the tree's standard library.
-# `git apply` changes all seven files or none, and the check after it fails the build unless
+# `git apply` changes all eight files or none, and the check after it fails the build unless
 # every file carries the change.
 # usage: apply.sh <goose source tree>
 set -eu
@@ -10,7 +10,7 @@ cd "$1"
 # Never the patch of an enclosing repository's paths: no repository above this tree is used.
 GIT_CEILING_DIRECTORIES=$(dirname "$(pwd)") git apply "$here/goose-hardening.patch"
 rm -f stdlib/os.goose stdlib/ffi.goose
-for file in src/parser.h src/main.cpp src/packages.h src/jit.h src/typecheck_builtins.h src/gfx.h src/utils.h; do
+for file in src/parser.h src/main.cpp src/packages.h src/jit.h src/typecheck_builtins.h src/gfx.h src/utils.h src/process.cpp; do
     grep -q "Hardened build" "$file" || { echo "hardening patch missing from $file" >&2; exit 1; }
 done
 if grep -qE 'getenv\("GOOSE_(TCCLIB|STDLIB)"\)|arg == "(-D|-o|--include|--stdlib|--unsafe-no-rf-check|--standalone|--header|--emit-runtime|--gen-runtime-header)"' src/jit.h src/main.cpp \

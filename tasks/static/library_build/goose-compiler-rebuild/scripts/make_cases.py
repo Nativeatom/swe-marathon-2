@@ -18,7 +18,7 @@ publishes: names renamed to ordinary words (first those its expected messages me
 lines and indentation added so that positions move, and for run cases literals and printed
 words changed, never in an assert, a size or an index. A run case carries up to three such
 edits, and a check case on a program broken on purpose three breaking edits, for the recorder to
-choose from (runcases.settle); recording.json counts the answers that are still upstream's. A
+choose from (runcases.settle). A
 format input keeps every token of its program but a trailing comma and gets comments back: the
 program's own where no other case is built on its family (less those upstream's test runner
 reads and those quoting an answer upstream publishes), comments of the kind people write
@@ -2405,22 +2405,10 @@ def main() -> None:
         args.visible,
         "P",
     )
-    # For the verifier's record of what it grades (verifier/recording.py): each private case's kind,
-    # and for a run case built on an upstream test, the sha256 of the test's expected output.
+    # Each private case's kind, for the verifier's counts by kind (verifier/recording.py, metrics.json).
     by_key = {p.key: p for p in programs}
     for item in hidden:
         item.case["kind"] = item.kind
-        program = by_key[item.keys[0]]
-        if item.kind in ("run", "library", "modules") and program.expected:
-            item.case["upstream"] = program.expected
-        if (
-            item.kind in ("check", "rejected")
-            and program.messages
-            and "record" not in item.case
-        ):
-            item.case["upstream_messages"] = sorted(
-                {hashlib.sha256(m.encode()).hexdigest() for m in program.messages}
-            )
     found = leaks([b.case for b in hidden], [b.case for b in shown], shipped, shared)
     if found:
         raise SystemExit(

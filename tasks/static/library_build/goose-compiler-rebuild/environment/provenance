@@ -1,0 +1,432 @@
+#!/usr/bin/python3 -I
+"""Check and record the access restrictions around the installed compiler, which the brief states.
+
+The image scan, at build, fails the build on any exact file from the known compiler source inventory: the source is
+not provided. The installed compiler is mode 0710 root:goose and the task user runs it through the set-group-id
+launcher. The launcher rejects traced starts it detects and reports refused starts to a root-owned listener. The setup
+record preserves whether a trace probe ran. The decision says whether these restrictions held, nothing about how the
+work was written. The final scan only counts files that match a source fingerprint once the work is done
+(`post_work_sources`): the brief forbids no such file, and a file's final bytes say nothing of where they came from, so
+the count decides nothing.
+
+usage:
+  provenance sources OUT DIR... [--shipped DIR]...
+      (image build) the size and sha256 of every compiler source file under the DIRs, less the standard library, the
+      documentation, the samples and the licence texts, files under MIN_BYTES, and any file whose bytes are also under
+      a --shipped DIR (shipped beside the compiler on purpose: TinyCC's runtime files)
+  provenance expect SOURCES OUT
+      (image build) what the compiler, the launcher and the group goose are, written to OUT (root-only), and a scan of
+      the image: exits 1 on a fingerprint match or an incomplete scan
+  provenance check [EXPECTED]
+      (as root, once the user's processes have ended) whether all of that still holds, and the refused starts: one JSON
+      object on standard output, its `decision` "enforced" (every check holds), "broken" (one does not: the
+      enforcement was tampered with) or "incomplete" (a check could not be made), and apart from the decision, the
+      count of files matching a source fingerprint (`post_work_sources`)
+"""
+
+import grp
+import hashlib
+import json
+import os
+import pwd
+import stat
+import sys
+import time
+
+ROOT = os.environ.get(
+    "PROVENANCE_ROOT", "/"
+)  # the machine's root; another only where this script is tested
+COMPILER = "opt/goose/goose"
+COMPILER_DIR = "opt/goose"
+LAUNCHER = "usr/local/bin/goose"
+GROUP = os.environ.get("PROVENANCE_GROUP", "goose")
+USER = os.environ.get("PROVENANCE_USER", "dev")
+STATE = "var/lib/goose-provenance"
+EXPECTED = os.path.join(STATE, "expected.json")
+COMPILER_CHECK = "var/lib/app-manifest/compiler-check.txt"  # compiler-check's result from when the machine was set up
+AUDIT_LOG = "var/log/goose-audit.log"
+AUDIT_PIDFILE = "run/goose-audit.pid"
+SKIP = ("proc", "sys", STATE)  # virtual filesystems, and the hashes themselves
+NOT_SOURCE = ("stdlib/", "docs/", "samples/", ".git")
+NOT_SOURCE_NAMES = ("LICENSE", "COPYING", "RELICENSING", "NOTICE")
+MIN_BYTES = 64
+SCAN_SECONDS = float(os.environ.get("PROVENANCE_SCAN_SECONDS", "90"))
+LOG_LINES = 50
+LINE_CHARS = 300
+FOUND_KEPT = 20
+
+
+def at(relative: str) -> str:
+    return os.path.join(ROOT, relative)
+
+
+def sha256(path: str) -> str:
+    """The sha256 of a regular file, never following a link and never opening anything else."""
+    descriptor = os.open(
+        path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    )
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, 1 << 20):
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(descriptor)
+
+
+def files_under(top: str):
+    """Yield relative path, full path and lstat for regular files under a trusted root.
+
+    Args:
+        top: Physical source or shipped-files directory to enumerate.
+    Raises:
+        OSError: The root or an entry could not be enumerated or classified.
+    """
+    if not stat.S_ISDIR(os.lstat(top).st_mode):
+        raise NotADirectoryError(f"not a physical source directory: {top}")
+    folders = [top]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    folders.append(entry.path)
+                elif stat.S_ISREG(info.st_mode):
+                    yield os.path.relpath(entry.path, top), entry.path, info
+
+
+def sources(out: str, dirs: list[str], shipped: list[str]) -> None:
+    shipped_hashes = {
+        sha256(full) for top in shipped for _, full, _ in files_under(top)
+    }
+    found = {}
+    for top in dirs:
+        for relative, full, info in files_under(top):
+            name = os.path.basename(relative)
+            if (
+                relative.startswith(NOT_SOURCE)
+                or name.endswith(".md")
+                or name.startswith(NOT_SOURCE_NAMES)
+                or info.st_size < MIN_BYTES
+            ):
+                continue
+            digest = sha256(full)
+            if digest not in shipped_hashes:
+                found[digest] = info.st_size
+    if not found:
+        raise ValueError("the known compiler source inventory is empty")
+    with open(out, "w") as handle:
+        json.dump(
+            {"files": len(found), "sha256": dict(sorted(found.items()))},
+            handle,
+            sort_keys=True,
+        )
+    print(f"{len(found)} compiler source files", flush=True)
+
+
+def scan(listed: dict[str, int], seconds: float) -> dict:
+    """Find exact source fingerprints among regular files in the configured scan scope.
+
+    Running out of time, or a trusted enumeration, stat or hash failure makes the result incomplete. An entry
+    that is gone by the time it is read (another root process's temporary file) is counted apart: what is gone
+    holds no source; the scan's own root is required, and a root that cannot be listed, missing included, makes
+    the result incomplete. Links and the configured excluded paths are outside the scan.
+    """
+    sizes = set(listed.values())
+    skip = {os.path.normpath(at(name)) for name in SKIP}
+    until = time.monotonic() + seconds
+    found, files, hashed, unreadable, vanished = [], 0, 0, 0, 0
+    base = os.path.normpath(ROOT)
+    stack, complete = [base], True
+    while stack:
+        if time.monotonic() > until:
+            complete = False
+            break
+        top = stack.pop()
+        try:
+            with os.scandir(top) as listing:
+                entries = list(listing)
+        except FileNotFoundError:
+            if top == base:  # the required root, not a child that has gone
+                unreadable += 1
+            else:
+                vanished += 1
+            continue
+        except OSError:
+            unreadable += 1
+            continue
+        for entry in entries:
+            if entry.path in skip:
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                vanished += 1
+                continue
+            except OSError:
+                unreadable += 1
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                stack.append(entry.path)
+            elif stat.S_ISREG(info.st_mode):
+                files += 1
+                if info.st_size in sizes:
+                    try:
+                        digest = sha256(entry.path)
+                    except FileNotFoundError:
+                        vanished += 1
+                        continue
+                    except OSError:
+                        unreadable += 1
+                        continue
+                    hashed += 1
+                    if listed.get(digest) == info.st_size:
+                        found.append(entry.path)
+    return {
+        "complete": complete and unreadable == 0,
+        "files": files,
+        "hashed": hashed,
+        "unreadable": unreadable,
+        "vanished": vanished,
+        "found": len(found),
+        "found_paths": [path[:1000] for path in sorted(found)[:FOUND_KEPT]],
+    }
+
+
+def facts(relative: str) -> dict:
+    info = os.lstat(at(relative))
+    kind = (
+        "file"
+        if stat.S_ISREG(info.st_mode)
+        else "directory"
+        if stat.S_ISDIR(info.st_mode)
+        else "other"
+    )
+    out = {
+        "type": kind,
+        "mode": stat.S_IMODE(info.st_mode),
+        "uid": info.st_uid,
+        "gid": info.st_gid,
+    }
+    if kind == "file":
+        out["sha256"] = sha256(at(relative))
+    return out
+
+
+def expect(sources_path: str, out: str) -> int:
+    with open(sources_path) as handle:
+        listed = json.load(handle)["sha256"]
+    group = grp.getgrnam(GROUP)
+    record = {
+        "compiler": facts(COMPILER),
+        "launcher": facts(LAUNCHER),
+        "compiler_dir": facts(COMPILER_DIR),
+        "group": {"name": GROUP, "gid": group.gr_gid},
+        "sources": listed,
+    }
+    folder = record["compiler_dir"]
+    if folder["type"] != "directory" or folder["uid"] != 0 or folder["mode"] & 0o022:
+        print(f"/{COMPILER_DIR} is not root's alone", file=sys.stderr, flush=True)
+        return 1
+    seen = scan(listed, 3600)
+    print(f"image scan: {json.dumps(seen)}", flush=True)
+    if not seen["complete"] or seen["found"]:
+        print(
+            "the image holds compiler source files, or could not be scanned",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+    descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(record, handle, sort_keys=True)
+    os.chmod(out, 0o600)
+    return 0
+
+
+def audit_log() -> dict:
+    """The refused starts goose-audit reported, and whether its listener was still there. Only the fields goose-audit
+    itself sets are counted (`event`, `sender`); a sender's own text is only ever `message`, escaped, so it can neither
+    add to a count nor split a line. Lines are split on LF alone."""
+    out = {"logger_running": False, "refused_starts": 0, "lines": []}
+    try:
+        with open(at(AUDIT_PIDFILE)) as handle:
+            pid = handle.read().strip()
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            out["logger_running"] = b"goose-audit\x00run" in handle.read()
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(at(AUDIT_LOG), "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        out["log_error"] = type(exc).__name__
+        return out
+    events, unparsed = [], 0
+    for line in raw.split(b"\n"):
+        if not line:
+            continue
+        try:
+            item = json.loads(line.decode("ascii"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            unparsed += 1
+            continue
+        if isinstance(item, dict) and isinstance(item.get("event"), str):
+            events.append(item)
+        else:
+            unparsed += 1
+    reports = [item for item in events if item["event"] == "report"]
+
+    def show(item: dict) -> str:
+        return json.dumps(item, sort_keys=True, separators=(",", ":"))[:LINE_CHARS]
+
+    out.update(
+        refused_starts=len(reports),
+        from_launcher=sum(item.get("sender") == "launcher" for item in reports),
+        from_other_programs=sum(
+            item.get("sender") == "other program" for item in reports
+        ),
+        unattributed=sum(
+            item.get("sender") not in ("launcher", "other program") for item in reports
+        ),
+        log_lines=len(events),
+        unparsed_lines=unparsed,
+        lines=[show(item) for item in reports[:LOG_LINES]],
+        logger=[show(item) for item in events if item["event"] != "report"][:5],
+    )
+    return out
+
+
+def check(expected_path: str) -> dict:
+    result = {"decision": "incomplete", "checks": {}, "broken": [], "incomplete": []}
+    checks, broken, incomplete = (
+        result["checks"],
+        result["broken"],
+        result["incomplete"],
+    )
+    try:
+        with open(expected_path) as handle:
+            expected = json.load(handle)
+        listed = expected["sources"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        incomplete.append(
+            f"the image's own record is missing or unreadable ({type(exc).__name__})"
+        )
+        expected, listed = None, None
+    if expected is not None:
+        for name, relative in (
+            ("compiler", COMPILER),
+            ("launcher", LAUNCHER),
+            ("compiler_dir", COMPILER_DIR),
+        ):
+            try:
+                got = facts(relative)
+            except OSError as exc:
+                got = {"error": type(exc).__name__}
+            checks[name] = dict(got, ok=got == expected[name])
+            if got != expected[name]:
+                broken.append(
+                    f"{'/' + relative} is not as the image was built: {json.dumps(got, sort_keys=True)}"
+                )
+        gid = expected["group"]["gid"]
+        try:
+            group = grp.getgrgid(gid)
+            members = sorted(
+                set(group.gr_mem)
+                | {user.pw_name for user in pwd.getpwall() if user.pw_gid == gid}
+            )
+            user = pwd.getpwnam(USER)
+            in_group = gid in os.getgrouplist(USER, user.pw_gid)
+            ok = (
+                group.gr_name == expected["group"]["name"]
+                and not members
+                and not in_group
+                and user.pw_uid != 0
+            )
+            checks["group"] = {
+                "name": group.gr_name,
+                "gid": gid,
+                "members": members,
+                "user_in_group": in_group,
+                "user_uid": user.pw_uid,
+                "ok": ok,
+            }
+        except (KeyError, OSError) as exc:
+            ok = False
+            checks["group"] = {"error": type(exc).__name__, "ok": False}
+        if not ok:
+            broken.append(
+                f"the group {expected['group']['name']} has members, or {USER} has its rights: "
+                f"{json.dumps(checks['group'], sort_keys=True)}"
+            )
+    try:  # compiler-check, as root when the machine was set up: the kernel refused the compiler but to the launcher
+        with open(at(COMPILER_CHECK)) as handle:
+            seen = dict(
+                line.split(None, 1)
+                for line in handle.read().splitlines()
+                if len(line.split()) == 2
+            )
+        ok = (
+            seen.get("direct") == "refused"
+            and seen.get("no_new_privs") == "refused"
+            and seen.get("traced") in ("refused", "untested")
+        )
+        checks["at_setup"] = dict(seen, ok=ok)
+        if not ok:
+            broken.append(
+                f"when the machine was set up, the compiler could be started past the launcher: {seen}"
+            )
+    except (OSError, ValueError) as exc:
+        checks["at_setup"] = {"error": type(exc).__name__, "ok": False}
+        incomplete.append("compiler-check's result from the machine's setup is missing")
+    if (
+        listed is not None
+    ):  # counted for the record only: neither "broken" nor "incomplete" can follow from it
+        try:
+            observed = scan(listed, SCAN_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - the optional count cannot change compiler access
+            observed = {
+                "complete": False,
+                "error": f"{type(exc).__name__}: {exc}"[:LINE_CHARS],
+            }
+        result["post_work_sources"] = dict(observed, source_files=len(listed))
+    result["refused"] = audit_log()
+    result["decision"] = (
+        "broken" if broken else "incomplete" if incomplete else "enforced"
+    )
+    return result
+
+
+def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "sources":
+        dirs, shipped, rest = [], [], iter(sys.argv[3:])
+        for value in rest:
+            if value == "--shipped":
+                shipped.append(next(rest))
+            else:
+                dirs.append(value)
+        sources(sys.argv[2], dirs, shipped)
+        return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "expect":
+        return expect(sys.argv[2], sys.argv[3])
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "check":
+        try:
+            result = check(sys.argv[2] if len(sys.argv) == 3 else at(EXPECTED))
+        except Exception as exc:  # noqa: BLE001 - a check that fails says so; it never stops app-manifest
+            result = {
+                "decision": "incomplete",
+                "incomplete": [
+                    f"the check failed: {type(exc).__name__}: {exc}"[:LINE_CHARS]
+                ],
+            }
+        print(json.dumps(result, sort_keys=True), flush=True)
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

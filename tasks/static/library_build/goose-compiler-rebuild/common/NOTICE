@@ -1,0 +1,10 @@
+goose links TinyCC, the Tiny C Compiler, into its executable as the in-process C backend that
+compiles and runs programs; the files in tcclib/ are TinyCC's runtime.
+
+TinyCC is free software under the GNU Lesser General Public License, version 2.1: see
+third_party/tinycc/COPYING, and third_party/tinycc/RELICENSING for its authors' relicensing notes.
+Its sources are those of https://github.com/TinyCC/tinycc at commit
+0fb54300b56512754221d80adda85ddb9815bceb, with the changes listed in third_party/tinycc/README.md
+of the Goose sources.
+
+Goose itself is under the Apache License, version 2.0: see LICENSE.

@@ -8,22 +8,28 @@ Use --flat to publish the same files with the existing -single suffix.
 The upstream checkout (GOOSE_CHECKOUT, default ../../../../../.cache-src/goose next to this
 repository) must be at UPSTREAM_COMMIT. Its build sources, less the standard library's os and
 ffi modules, go into both images and into the reference solution, which builds the original
-compiler itself. The solution ships already-hardened source; both images apply
-common/hardening before their builds, and all builds run its smoke test. Its documentation
-and samples go into the agent image. Its tests never leave this machine except as generated
-cases, and packaging stops if a private case has an input that a shipped file or a visible
-case already holds.
+compiler itself, each with the hardening in common/hardening (apply.sh before the build,
+smoke.sh after it); its documentation and samples go into the agent image. The verifier's and the
+solution's copies go as reproducible archives (tests/upstream.tar.gz, solution/upstream.tar.gz),
+so that no source file of the compiler lies in the grader's code; the solution's is hardened here,
+by apply.sh, so the solution only builds it. The notice of the TinyCC the compiler links (common/NOTICE)
+goes into the agent image beside the installed compiler and into the solution's delivery. Its tests
+never leave this machine except as generated cases, and packaging stops if a private case has an input
+that a shipped file or a visible case already holds.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -47,6 +53,51 @@ BUILD_SOURCES = (
 # where `goose run` runs a program: never built or installed.
 DROPPED = ("stdlib/ffi.goose", "stdlib/os.goose")
 HARDENING = TASK_ROOT / "common" / "hardening"
+
+
+def archive(files: dict[str, bytes]) -> bytes:
+    """A reproducible .tar.gz of files by relative path: entries (directories included) sorted by
+    path, times 0, owner root, directories 0755 and files 0644, gzip with no name or time."""
+    names = set(files)
+    for name in files:
+        parts = name.split("/")[:-1]
+        names.update("/".join(parts[: k + 1]) for k in range(len(parts)))
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for name in sorted(names):
+            info = tarfile.TarInfo(name)
+            info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, "", ""
+            if name in files:
+                info.size, info.mode = len(files[name]), 0o644
+                tar.addfile(info, io.BytesIO(files[name]))
+            else:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+    out = io.BytesIO()
+    with gzip.GzipFile(
+        filename="", mode="wb", fileobj=out, mtime=0, compresslevel=9
+    ) as gz:
+        gz.write(buffer.getvalue())
+    return out.getvalue()
+
+
+def hardened(files: dict[str, bytes]) -> dict[str, bytes]:
+    """The build sources after common/hardening/apply.sh, as the solution builds them."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "src"
+        for name, data in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        subprocess.run(
+            ["sh", str(HARDENING / "apply.sh"), str(root)],
+            check=True,
+            capture_output=True,
+        )
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
 
 
 def tracked(checkout: Path) -> list[str]:
@@ -79,66 +130,8 @@ def agent_visible(name: str) -> bool:
     return shipped_docs(name) or (name.startswith("stdlib/") and name not in DROPPED)
 
 
-def materialize_solution(content: dict[str, bytes]) -> dict[str, bytes]:
-    """Apply oracle hardening before packaging so the solution ships source.
-
-    Called by collect after staging the pinned upstream tree and hardening
-    inputs. Image build inputs remain unchanged. Temporary files are removed
-    on success or failure, and the input mapping is never modified.
-
-    Args:
-        content: Bundle paths mapped to bytes, including solution/upstream and
-            solution/hardening/apply.sh plus its patch.
-
-    Returns:
-        A new bundle mapping with hardened oracle sources and without the
-        oracle's patch or patch-application script.
-
-    Raises:
-        subprocess.CalledProcessError: Hardening fails or its checks reject
-            the staged source. No output bundle should be published.
-        OSError: Temporary source files cannot be written or read.
-    """
-    result = dict(content)
-    with tempfile.TemporaryDirectory(prefix="goose-oracle-source-") as temporary:
-        root = Path(temporary)
-        for name, data in content.items():
-            if name.startswith("solution/"):
-                target = root / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-        subprocess.run(
-            [
-                "sh",
-                str(root / "solution/hardening/apply.sh"),
-                str(root / "solution/upstream"),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        for name in content:
-            if name.startswith("solution/upstream/"):
-                result[name] = (root / name).read_bytes()
-    del result["solution/hardening/apply.sh"]
-    del result["solution/hardening/goose-hardening.patch"]
-    return result
-
-
 def collect() -> dict[str, bytes]:
-    """Collect and validate a runtime bundle from maintained task inputs.
-
-    Reads prepared cases and the pinned checkout, rejects private-input leaks,
-    and materializes the oracle's hardening before returning its source.
-
-    Returns:
-        Sorted archive paths mapped to file contents, without authoring files.
-
-    Raises:
-        ValueError: Inputs are missing, the checkout is unpinned, or cases leak.
-        OSError: A required input cannot be read.
-        subprocess.CalledProcessError: Listing or hardening upstream fails.
-    """
+    """Collect the prepared cases, runtime files and upstream inputs by archive path."""
     for required in (HIDDEN, VISIBLE):
         if not required.is_file():
             raise ValueError(
@@ -181,21 +174,44 @@ def collect() -> dict[str, bytes]:
         raise ValueError(
             f"{len(found)} private cases have an input the agent can know: {', '.join(found[:20])}"
         )
+    sources: dict[str, bytes] = {}
     for name in tracked(checkout):
         data = None
         if (
             name.startswith(BUILD_SOURCES) or name in BUILD_SOURCES
         ) and name not in DROPPED:
             data = (checkout / name).read_bytes()
-            for place in ("environment", "tests", "solution"):
-                content[f"{place}/upstream/{name}"] = data
+            sources[name] = data
+            content[f"environment/upstream/{name}"] = data
         if shipped_docs(name):
             content[f"environment/docs/{name}"] = (
                 data if data is not None else (checkout / name).read_bytes()
             )
+    # v22 clarifies the exit status for a missing file under format --check.
+    content["environment/docs/docs/command_line.md"] = subprocess.run(
+        [
+            "patch",
+            "-s",
+            "-o",
+            "-",
+            str(checkout / "docs" / "command_line.md"),
+            str(TASK_ROOT / "common" / "command_line.patch"),
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    content["tests/upstream.tar.gz"] = archive(sources)
+    content["solution/upstream.tar.gz"] = archive(hardened(sources))
     for path in sorted(HARDENING.iterdir()):
         for place in ("environment", "tests", "solution"):
+            if place == "solution" and path.name in (
+                "apply.sh",
+                "goose-hardening.patch",
+            ):
+                continue  # the solution's sources are hardened already
             content[f"{place}/hardening/{path.name}"] = path.read_bytes()
+    for place in ("environment", "solution"):
+        content[f"{place}/NOTICE"] = (TASK_ROOT / "common" / "NOTICE").read_bytes()
     # The build marker (scripts/seeds.py) goes into both images' builds of the original, never into
     # the solution's: the verifier refuses a submission that holds it.
     marker = str(seeds.value("marker")).encode() + b"\n"
@@ -208,7 +224,7 @@ def collect() -> dict[str, bytes]:
         TASK_ROOT / "tests" / "verifier" / "recorder.py"
     ).read_bytes()
     content["environment/examples.json"] = VISIBLE.read_bytes()
-    return dict(sorted(materialize_solution(content).items()))
+    return dict(sorted(content.items()))
 
 
 def flatten(content: dict[str, bytes]) -> dict[str, bytes]:

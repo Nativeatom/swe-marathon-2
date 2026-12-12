@@ -1,0 +1,166 @@
+#!/usr/bin/python3 -I
+"""Runs as root when the machine is set up: keeps a root-only log of the starts of the compiler that its launcher,
+/usr/local/bin/goose, refused (a start under a tracer, with no_new_privs, or without the group goose, as in a user
+namespace; and a start the kernel refused). The launcher sends one datagram to SOCKET for each and waits briefly for a
+one-byte answer.
+
+Each line of LOG is one JSON object this program writes (entry): its `event` ("listening", "report", "dropped" or
+"not started") and, for a report, the sender's pid, uid and gid as the kernel gives them and `sender`: "launcher",
+"other program" or "unknown". Which program sent a datagram is known only where root may read another user's
+/proc/<pid>/exe, which takes CAP_SYS_PTRACE (Docker's default set does not grant it); elsewhere it is "unknown". The
+datagram's own text is untrusted: it is only ever the value of `message`, JSON-escaped with every character outside
+printable ASCII as an escape, so it can neither change another field nor end or split a line. A user can add reports
+this way but never remove or change one. At most MAX_LINES reports are written, then lines that count what was left
+out. A refused start is recorded and changes nothing else.
+
+usage: goose-audit        arms the listener, detached, and returns; a second start finds it running and arms nothing
+       goose-audit run    the listener itself
+"""
+
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+SOCKET_DIR = "/run/goose-audit"
+SOCKET = os.path.join(SOCKET_DIR, "socket")
+LOG = "/var/log/goose-audit.log"
+PIDFILE = "/run/goose-audit.pid"
+LAUNCHER = "/usr/local/bin/goose"
+MAX_LINES = 10_000
+MESSAGE_BYTES = 200
+
+
+def stamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def entry(event: str, **fields: object) -> str:
+    """One log line: a JSON object whose fields this program sets; sender-supplied text only as `message`."""
+    return json.dumps(
+        dict(fields, time=stamp(), event=event),
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+
+
+def sender_of(pid: int | None) -> str:
+    """Which program sent a datagram, as far as root may see: "launcher", "other program" or "unknown"."""
+    if not pid:
+        return "unknown"
+    try:
+        return (
+            "launcher"
+            if os.readlink(f"/proc/{pid}/exe") == LAUNCHER
+            else "other program"
+        )
+    except (
+        OSError
+    ):  # another user's executable link takes CAP_SYS_PTRACE; or the sender has ended
+        return "unknown"
+
+
+def write(line: str) -> None:
+    descriptor = os.open(
+        LOG,
+        os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    try:
+        os.write(descriptor, (line + "\n").encode("ascii", "backslashreplace"))
+    finally:
+        os.close(descriptor)
+
+
+def running() -> bool:
+    try:
+        with open(PIDFILE) as handle:
+            pid = int(handle.read().strip())
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return b"goose-audit\x00run" in handle.read()
+    except (OSError, ValueError):
+        return False
+
+
+def listen() -> None:
+    os.makedirs(SOCKET_DIR, mode=0o755, exist_ok=True)
+    os.chmod(SOCKET_DIR, 0o755)
+    try:
+        os.unlink(SOCKET)
+    except FileNotFoundError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+    server.bind(SOCKET)
+    os.chmod(
+        SOCKET, 0o666
+    )  # any user's launcher may report; what it reports is checked, never trusted
+    with open(PIDFILE, "w") as handle:
+        handle.write(f"{os.getpid()}\n")
+    write(entry("listening", socket=SOCKET))
+    written = dropped = 0
+    room = socket.CMSG_SPACE(struct.calcsize("3i"))
+    while True:
+        try:
+            data, ancillary, _, sender = server.recvmsg(MESSAGE_BYTES, room)
+        except InterruptedError:
+            continue
+        except OSError:
+            time.sleep(0.1)
+            continue
+        pid = uid = gid = None
+        for level, kind, payload in ancillary:
+            if (
+                level == socket.SOL_SOCKET
+                and kind == socket.SCM_CREDENTIALS
+                and len(payload) >= 12
+            ):
+                pid, uid, gid = struct.unpack("3i", payload[:12])
+        launcher = sender_of(pid)
+        if (
+            sender
+        ):  # the answer the launcher waits for, once its executable has been read
+            try:
+                server.sendto(b"k", socket.MSG_DONTWAIT, sender)
+            except OSError:
+                pass
+        if written >= MAX_LINES:
+            dropped += 1
+            if dropped in (1, 10, 100, 1000) or dropped % 10_000 == 0:
+                write(entry("dropped", count=dropped))
+            continue
+        text = data.decode("ascii", "backslashreplace")[:MESSAGE_BYTES]
+        write(entry("report", pid=pid, uid=uid, gid=gid, sender=launcher, message=text))
+        written += 1
+
+
+def arm() -> int:
+    if running():
+        return 0
+    child = os.fork()
+    if child == 0:
+        os.setsid()
+        if os.fork() != 0:
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for stream in (0, 1, 2):
+            os.dup2(null, stream)
+        os.execv(
+            sys.executable, [sys.executable, "-I", os.path.abspath(__file__), "run"]
+        )
+    os.waitpid(child, 0)
+    for _ in range(50):  # until the socket is there, at most five seconds
+        if os.path.exists(SOCKET) and running():
+            return 0
+        time.sleep(0.1)
+    write(entry("not started"))
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["run"]:
+        listen()
+    sys.exit(arm())

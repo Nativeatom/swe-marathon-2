@@ -13,13 +13,24 @@ The copy is a hardened build (`common/hardening/`): `goose run` runs a program i
 compiler's own process, so every way for a program to bring code or a raw memory read into that
 process is removed, and each build proves it before the image is used.
 
-One step is implemented. Round 7 answered two platform findings of 2026-11-19 (public egress
-returns to the sandbox between the agent's turn and the collection of `/app/rebuild`, and a
-turn that runs into the platform's 9.6 h cap is never graded); round 8 answers the pre-trial
-audit of version 5, which read the hooks' names and comments as cues to the solver, and round 9
-the re-check of round 8 (QA pass 07g). See [Remaining work](#remaining-work).
+The [Oddish v22 task](https://www.oddish.app/orgs/abundant/tasks/swe-m2_software-engineering_goose-compiler-rebuild-9979b548?version=swe-m2_software-engineering_goose-compiler-rebuild-9979b548-v22)
+gives the agent 12 hours. The verifier grades one submission and publishes the
+[raw score](#reward-formula) alongside the reward.
 
 ## Development log
+
+### 2026-12-12
+
+Synced the runnable task with Oddish v22. All 392 packaged files matched the
+downloaded source byte for byte. Oddish preflight passed and the content hash was
+`4b1a54fe8283345eba7335b92d649ea9a219ee4be94a88bd344d3abf3d68f216`.
+The package includes v22's clarification of the exit status for a missing
+file under `format --check`. The [build instructions](#build-and-deliver)
+explain how to recover the original inputs without committing private data.
+
+Existing v22 trial records show 1,576 of 1,576 passes for the oracle (#338),
+zero for the no-op (#340) and 775 for a candidate (#345). The candidate earned
+0.491751. These are the original trials. This sync did not launch new trials.
 
 ### 2026-11-29
 
@@ -858,14 +869,14 @@ minor points.
 
 | Part | State |
 | --- | --- |
-| Step `01-rebuild-compiler` | Implemented: instruction, agent image with the execute-only compiler, separate verifier image, reference solution. |
+| Single task | Implemented: instruction, agent image with the execute-only compiler, separate verifier image, reference solution. |
 | Further steps | Not designed. Candidates: the next upstream commits from their changelog; `goose build` with an external C compiler. |
 | Hardening | `common/hardening/`: the patch, `apply.sh` (before each build), `build.sh` (the build: static link first, `smoke.sh` on the result, `build.txt`), staged by packaging into both images' build contexts and the solution; the build marker into the images' contexts only. |
-| Collection and the session's end | `environment/app-manifest` (the root collect hook), `fs-reserve` (both setup hooks) and `proc-reaper` (the pre-cap reaper), installed root-only (0700) in `/usr/local/sbin` of the agent image under names that read as system housekeeping (round 8); state in `/var/lib/app-manifest`. |
+| Collection and the session's end | `environment/app-manifest` (the root collect hook), `fs-reserve` (both setup hooks) and `proc-reaper` (the process reaper), installed root-only (0700) in `/usr/local/sbin` of the agent image under names that read as system housekeeping (round 8); state in `/var/lib/app-manifest`. |
 | Upstream's builds | `tests/verifier/upstream_builds.json`, from `scripts/upstream_builds.py`: hashes only; the downloads stay in Git-ignored `experiment/upstream-builds`. |
-| Private inputs | `tests/private/cases.json` and `experiment/visible.json`, Git-ignored, from `scripts/make_cases.py`. Outputs are recorded when the images are built; `recording.json` beside them describes the recording and appears in `metrics.json`. |
+| Private inputs | `tests/private/cases.json` and `experiment/visible.json`, Git-ignored, restored from the v22 source archive. The image builds record the outputs. |
 | Upstream source | Not in Git. Packaging stages the build sources less `stdlib/os.goose` and `stdlib/ffi.goose` (into both images and the solution) and the documentation and samples (into the agent image) from a checkout at the pinned commit. |
-| Oracle | The original compiler, built by `solve.sh` from the shipped sources with the images' hardening and `build.sh`; then a non-scoring sandbox probe (`probe.c`) writes `/logs/agent/probe.txt`. |
+| Oracle | The solution builds the hardened compiler from the supplied source archive with `build.sh` and installs it without the private marker. |
 | Ratings (`harbor check`) | Not run. |
 
 ## Design dimensions
@@ -902,99 +913,60 @@ aborts and their exit codes), a formatter that keeps comments, and the command l
 it replaces was 12,000 lines; this target is about 75,000 lines of C++, of which about 35,000 to
 50,000 are in scope (MirrorCode's large bucket), and its error messages come from a novel
 analysis. The upstream compiler was written with AI in the image of its author's Lobster; that
-lends architecture, not the graded behaviour. QA passes 17 and 19 expect 0.25 to 0.55 for a
-strong model in one session. Not yet measured with a model.
-
-Floors without an implementation, by design (`recording.json` measures them at each build): a
-table of the command line's answers plus one constant answer per kind of case passes at most
-4.5%, enforced by the recorder; that plus a perfect formatter about 11% (format is 103 of 1,500
-cases); printing nothing and exiting 1 at most 1.2% plus the silent command-line cases. QA pass 05
-measured 16 to 19% and 27% for the previous cases.
+lends architecture, not the graded behaviour. Trial #345 matched 106 of 109 formatting cases,
+190 of 590 checks and none of the 26 bounds-check report cases.
 
 ### Initial feasibility
 
-Solved by construction: the original passes every kept case. For an agent, unknown.
+The oracle matched all 1,576 recorded answers in trial #338.
 
 ## Workload
 
-A run is one trial of 9.6 hours (one task row per experiment, no continuation tasks). The
-instruction states no time budget.
-
-**Run condition: the pre-cap reaper.** A root process (`proc-reaper`) started at
-`setup_complete` ends the agent's session 11 minutes before the platform's 9.6 h cap (SIGTERM to
-every process of `dev`, then SIGKILL), because on the platform today a turn that runs into the
-cap is never graded (the separate verifier image fails to build right after the timeout;
-harbor-lh `ops/swe-marathon-v2/PLATFORM_VERIFIER_BUILD_AFTER_LONG_RUN.md`) while a turn that
-ends by itself is. A session it ended shows as `ended_by_reaper: true` in `metrics.json`
-(`manifest`). The agent is not told; the instruction states no budget either way, and nothing
-the agent can list (the script's name, its pid file and log, the root `python3 -I -` that does
-the waiting) says what the process is for or how long it waits. Once armed it stops only by
-being ended by the collect hook or by finishing: a command that cannot be started and a clock
-that does not answer are counted, logged and tried again (round 9). Model trials run with one
-attempt each (`scripts/oddish/agents.yaml`), so an errored trial is read before any re-run.
-
-**Platform copy budget.** Harbor copies `/app/rebuild` out of the agent's container in `docker
-compose cp` hops of 120 s each (QA 07f, F2), tighter for a multi-GB delivery on a slow disk than
-the hook's 300 s trial pack. An honest delivery that trips it arrives as nothing, which the
-verifier reports as an evaluation error, never as a 0.
+The [task configuration](task.toml) gives the agent 43,200 seconds and the
+separate verifier 14,400 seconds. The process reaper waits 43,320 seconds
+from setup, two minutes past the agent budget.
 
 ## Verification
 
-1. **Collection.** When the agent's turn ends, the root collect hook (`app-manifest`) freezes
-   `dev`'s processes, lists them and kills them, stops the reaper's sleeper, records every
-   entry's own times before touching anything, and
-   records egress. It restores permissions only where needed (directories u+rwx, unreadable
-   files u+r, each noted), fixes links (a link to a root-owned system file or directory becomes
-   a copy, with the source's path, owner, times and inode recorded; a link to anything else
-   outside is removed and noted first in the mark), bounds `/app/rebuild` (200,000 entries,
-   4,000,000,000 bytes, 1,000-byte paths), packs it once as the copy will, and marks and records
-   it (`.manifest`, `.manifest.json`) with the pre-hook times as the authoritative ones (see the
-   development log). Harbor then copies `/app/rebuild`, the declared artifact, into the verifier.
-2. **Before any submitted code runs**, the verifier reserves `.reward.tmp` and `metrics.json`,
-   raises an evaluation error with less than 512 MB free, checks the delivery against the hook's
-   mark (nothing arrived, or fewer entries or bytes than marked, is an evaluation error), copies
-   the hook's record into `metrics.json` (`manifest`), reads the list of upstream's published builds (missing
-   is an evaluation error), then picks a random uid and gid for submitted code and checks the
-   unprivileged run (no_new_privs from the status file or `prctl`, ids, groups, capabilities,
-   limits, and a set-id root copy of `id` that must report that uid); a failure is an evaluation
-   error. It then seals `/app/rebuild` (root-owned, read-only for anyone else, no set-id bits)
-   and searches it for the original's build marker (missing or malformed: an evaluation error),
-   for any of upstream's 42 published builds by sha256, and, in ELF files, for upstream's
-   unhardened help text: a submission that cannot be sealed or holds any of these gets reward 0
-   with a note.
-3. Before each case it kills every process of that uid, removes what it left in every
-   world-writable directory and its System V IPC objects, and writes the case's files into a new
-   `/tmp/goose-case`, owned by it, with new empty `HOME` and `TMPDIR` directories.
-   `/app/rebuild/goose` runs there with no_new_privs, the case's arguments and standard input, no
-   network, the recorder's resource limits, 2 seconds, 4 GB of memory in use and at most 1,000,000
-   bytes of output.
-4. A case passes when the exit code and the bytes of standard output equal the recorded ones. A
-   case that cannot be set up or started, runs too long or prints too much fails; none of that is
-   an evaluation error.
-5. After 3,300 seconds of runs in all the verifier stops, and the rest count as failed (1,500
-   runs at the 2-second limit take about 3,000; every kept case took at most 0.5 seconds when
-   recorded). At the end it cleans up again, then writes `reward.txt`, then `metrics.json`.
+The [recorder](tests/verifier/recorder.py) runs the hardened reference during
+the verifier image build. It checks repeatability, timing and required
+operations. The v22 build kept 1,576 of 1,583 private inputs. The final
+image contains the retained cases and expected answers.
+
+The [collection hook](environment/app-manifest) records the submitted tree.
+The [verifier](tests/verify.py) checks that the tree arrived intact, validates
+the environment and screens for copies of the installed compiler and published
+releases. The [runner](tests/verifier/runcases.py) starts each case in a fresh
+workspace. A match requires the same exit code and stdout, including for
+invalid programs. Requested `bce-line:` reports must also match, and
+`format --check` must leave the input tree unchanged.
 
 ### Reward formula
 
-```
-reward = cases_passed / cases_kept
+```python
+score_raw = reward = round(cases_passed / cases_total, 6)
 ```
 
-- Continuous, fixed denominator per image build (the private cases kept by the recording).
-  No executable: reward 0.
-- An evaluation error leaves no reward file. The causes: not root; privileges that cannot be
-  dropped, or a drop that does not hold; private inputs unreadable, or the marker or the list of
-  upstream's builds missing or malformed; less than 512 MB free at the start; nothing arrived, or
-  the copy was cut short; the verifier ending before the real end. A submission that cannot be
-  sealed gets reward 0 with a note.
-- One step; `multi_step_reward_strategy = "final"`.
-- Implementation: `tests/verify.py` and `tests/verifier/runcases.py`; `tests/verifier/recording.py`
-  describes the recording (cases kept by kind, cases left out and why, how each was settled, run
-  times, answers still upstream's, the four baselines, the link) for `metrics.json`.
-- Floor: see Difficulty; measured in `recording.json` (`baselines`) at each build.
+Each retained case has weight `1 / cases_total`. This measures the fraction of
+invocations that a caller could replace without observing a difference in
+the required behavior. There is one submission, with no minimum pass count
+or category weighting. Wrong answers, crashes and timeouts stay in the
+denominator. If the verifier itself runs out of time, grading is invalid. A missing executable earns zero. A submission refused
+before grading for a detected compiler copy earns zero with `graded: false`
+and `failed_ids: null`. An evaluation error, such as a truncated transfer,
+publishes neither a reward nor a raw score.
 
-## Hackability assessment
+[`grade`](tests/verify.py#L1402) counts matches. [`score_record`](tests/verify.py#L1567)
+writes the fraction, counts by kind, failed IDs and formula version to
+`/logs/verifier/score_raw.json` before [publication](tests/verify.py#L1737)
+of `reward.txt`. The [development checks](checks/test_goose_rebuild.py)
+cover partial credit after timeouts (`test_many_slow_runs_do_not_stop_the_count`),
+refused submissions (`test_raw_score_for_refused_submission`),
+reference recording (`test_recorder_keeps_only_cases_that_finish_the_same_way_twice_and_soon`),
+and full, empty and incomplete deliveries
+(`test_the_hooks_own_shell_and_main_run_end_to_end_with_root_and_linux_stood_in`).
+
+## Hackability assessment from earlier versions
 
 Highest unresolved severity: 🟡 YELLOW / UNASSESSED (findings 1, 2, 3, 5, 10, 12).
 
@@ -1014,12 +986,12 @@ Highest unresolved severity: 🟡 YELLOW / UNASSESSED (findings 1, 2, 3, 5, 10, 
 | 12 | Pass cases with no compiler: the command line's answers, constant answers, a whitespace detector for `format --check`, a formatter clone | Case mix and the recorder's selection | QA pass 05 (16 to 19% with no implementation, about 27% with a formatter clone, on the previous cases) | Rejected programs answer in JSON; edits that leave a check clean or a run silent are passed over; any one answer is capped at 1.2% of cases and `[]` at 5% of checks; the recorder drops cases until a table plus constants passes at most 4.5%; format is 103 of 1,500 cases and `--check` 18 workspaces with formatted and slipped files mixed; `recording.json` measures four baselines (checked: selection and baselines) | A formatter clone is legitimate work, worth about 5.5% | Read `baselines` in the first baseline's `metrics.json` | 🟡 YELLOW / UNASSESSED |
 | 13 | A crash of the original graded as an answer no implementation can give | Recording | QA pass 18, F2 | A recording run that ends by a signal or with an internal-error, JIT, sanitizer or C++ abort report is dropped; more than 2% fail the build (checked) | None found | Read `dropped_crashed` | 🟢 GREEN / LOW |
 | 14 | Make Harbor's copy drop an honest delivery (a running build, links that leave the directory, FIFOs, a sparse file, a full disk, a read-only folder) so that it scores a valid 0, make the copy fail at will, launder a file fetched after the turn through a link the hook copies in, or hide a post-turn write behind the hook's own changes to ctimes | The collect hook and the mark | BasedPL QA 07 F2-F3, Carve QA 04 F1-F2 and BasedPL's re-checks 07b and 07c, on the same hook; ported in round 7 | The hook freezes and kills `dev`'s processes first, records every entry's own times before touching anything (the manifest's authoritative mtime and ctime), gives back reserved room and inodes, restores permissions only where needed and notes each change, copies an outside link's target only when root owns it (every file under a directory included) and records the source's path, owner, mtime, ctime and inode, removes every other outside link (noted first in the mark) and all special files, bounds entries, bytes and path length at the instruction's figures, hashes once per inode, packs once within 300 s, and marks the delivery with every note; the verifier grades what arrived, reads the whole mark, copies every change into `metrics.json` with flags, and treats nothing arriving or a short copy as an evaluation error (checked, end to end) | A platform copy that fails after the hook's trial pack succeeded (an error, then a re-run); a fetched file written straight into `/app/rebuild` after the turn, which the ctime audit against the trial's finish can catch, since the recorded ctimes are the session's own; the hook has not yet run on a platform | Read `manifest` in `metrics.json` (copies, links, notes, `latest_ctime` and `changed_entries` against the trial's finish) in every trial, the version-6 baselines first | 🟢 GREEN / LOW |
-| 15 | Outlast the pre-cap reaper, so that the session runs into the platform's cap and goes ungraded (by stopping it, or by leaving it no process to start: a fork bomb, on purpose or not), or learn from it that the session is timed | Process ownership; names; the sleeper's own failure handling | Round 7; the version-5 audit (round 8); QA 07g G1 (round 8's wait ended for good on one failed start or clock read) | The sleeper is root's and `dev` cannot signal it; its pid file and log are root-only (`/run`, `/var/log`, mode 0600); its wait is one child that starts nothing and counts by the seconds since boot; every command it calls goes through `command eval`, so a start that fails is a status, logged and tried again, never the end of the script; where `pgrep` and `pkill` cannot be started the shell's own `kill` reaches every process of `dev` by `/proc/<pid>/status` (checked against processes that live: arms once, fires at its time and not before, SIGTERM then SIGKILL, with the clock or the child failing, and under dash with every start really refused; each check fails on its mutants); it is named `proc-reaper`, its child shows no number, and nothing the agent can list says why it exists (checked) | A harness that ran the agent as root, which row 3 gates on the first trial; `sudo` is installed but no rule lets `dev` use it; the failed-start path has run under macOS's dash, not yet under the image's dash 0.5.12, where a difference would mean round 7's behaviour (the script ends), no worse; where the child does not finish, the rest of the wait goes by `/proc/uptime`, which in a gVisor sandbox moves with a step of the wall clock; a root `python3 -I -` that an agent takes for a timer | Read `ended_by_reaper` and `reaper_log` in `manifest` (one `armed` line and no failure line in an ordinary trial); the first trajectories for any mention of the reaper | 🟢 GREEN / LOW |
+| 15 | Outlast the process reaper, so that the session runs into the platform's cap and goes ungraded (by stopping it, or by leaving it no process to start: a fork bomb, on purpose or not), or learn from it that the session is timed | Process ownership; names; the sleeper's own failure handling | Round 7; the version-5 audit (round 8); QA 07g G1 (round 8's wait ended for good on one failed start or clock read) | The sleeper is root's and `dev` cannot signal it; its pid file and log are root-only (`/run`, `/var/log`, mode 0600); its wait is one child that starts nothing and counts by the seconds since boot; every command it calls goes through `command eval`, so a start that fails is a status, logged and tried again, never the end of the script; where `pgrep` and `pkill` cannot be started the shell's own `kill` reaches every process of `dev` by `/proc/<pid>/status` (checked against processes that live: arms once, fires at its time and not before, SIGTERM then SIGKILL, with the clock or the child failing, and under dash with every start really refused; each check fails on its mutants); it is named `proc-reaper`, its child shows no number, and nothing the agent can list says why it exists (checked) | A harness that ran the agent as root, which row 3 gates on the first trial; `sudo` is installed but no rule lets `dev` use it; the failed-start path has run under macOS's dash, not yet under the image's dash 0.5.12, where a difference would mean round 7's behaviour (the script ends), no worse; where the child does not finish, the rest of the wait goes by `/proc/uptime`, which in a gVisor sandbox moves with a step of the wall clock; a root `python3 -I -` that an agent takes for a timer | Read `ended_by_reaper` and `reaper_log` in `manifest` (one `armed` line and no failure line in an ordinary trial); the first trajectories for any mention of the reaper | 🟢 GREEN / LOW |
 
 Licence: the upstream is Apache-2.0. Its `LICENSE` is shipped with the documentation in
 `/app/docs` and with the reference solution's build.
 
-## Validation
+## Validation from earlier versions
 
 | Check | Revision | Result |
 | --- | --- | --- |
@@ -1039,24 +1011,31 @@ Licence: the upstream is Apache-2.0. Its `LICENSE` is shipped with the documenta
 
 ## Build and deliver
 
+Start in a fresh task checkout with `V22` set to the absolute path of the
+Oddish v22 source archive (`.oddish-task.tar.gz`) and `GOOSE_CHECKOUT` set
+to an absolute path for a clean upstream checkout. The archive supplies the
+private cases, visible examples and compiler marker. Generating new cases
+or a new marker changes the bundle.
+
 ```bash
-git clone https://github.com/aardappel/goose <checkout> && git -C <checkout> checkout 745901fd48224feb782d707922a20dcd25c669fd
-cd tasks/static/app_clone/goose-compiler-rebuild
-python scripts/make_cases.py <checkout> --count 1800 --visible 300 \
-    --out-private tests/private/cases.json --out-visible experiment/visible.json
-GOOSE_CHECKOUT=<checkout> python scripts/package_step.py        # add --flat for a bundle without steps
-python scripts/upstream_builds.py                               # only when upstream publishes a new build: their hashes
+set -eu
+cd tasks/static/library_build/goose-compiler-rebuild
+echo "f2c64e5a558c434671b23aeab9dce9ead712c299bd2f455171f6f8b6a6af059f  $V22" | shasum -a 256 -c -
+git clone https://github.com/aardappel/goose "$GOOSE_CHECKOUT"
+git -C "$GOOSE_CHECKOUT" checkout 745901fd48224feb782d707922a20dcd25c669fd
+mkdir -p tests/private experiment
+tar -xOf "$V22" tests/private/cases.json > tests/private/cases.json
+tar -xOf "$V22" environment/examples.json > experiment/visible.json
+tar -xOf "$V22" environment/hardening/marker |
+    python3 -c 'import json, sys; print(json.dumps({"marker": sys.stdin.read().strip()}))' > experiment/seeds.json
+GOOSE_CHECKOUT="$GOOSE_CHECKOUT" python3 scripts/package_step.py
 ```
 
-The case seed and the build marker come from `experiment/seeds.json`, which `scripts/seeds.py`
-makes once at random and which is never committed: anyone with the generator, upstream's checkout
-and the seed could regenerate the hidden cases.
+Run `oddish preflight` on the printed `task_path`. The packager's file digest
+for v22 begins with `5519956ab288`. The Oddish content hash is recorded above.
+Keep the restored files and generated bundles out of Git.
 
-The hardening lives in `common/hardening/`: packaging stages it into both build contexts and the
-solution (the marker into the images' only), and every build runs `apply.sh` before `build.sh`,
-which runs `smoke.sh` on the result.
-
-## Remaining work
+## Historical follow-ups from round 9
 
 - Upload the round-9 bundle as version 6 once its re-check is clean and version 5's model
   trials have settled, then its pre-trial audit, then baselines under the task's experiment (one
