@@ -2230,7 +2230,46 @@ def test_audit_cli_validation_and_exit_codes(
         'description = "Create {P:invoice_name} and reload."\n'
     )
 
-    # Missing placeholder key when --params is supplied fails fast with exit 2.
+    # Lint passes without --params (dynamic {P:...} tokens preserved), including --json.
+    rc_lint = cli_main(
+        [
+            "lint",
+            "--rubric",
+            str(sessions_dir),
+            "--context-file",
+            str(ctx),
+            "--json",
+        ]
+    )
+    assert rc_lint == 0
+    lint_out = json.loads(capsys.readouterr().out)
+    assert lint_out == {"ok": True, "sessions": 1, "criteria": 1, "errors": []}
+
+    # Lint fails with exit 1 on missing --params key or malformed placeholder syntax.
+    rc_lint_missing = cli_main(
+        [
+            "lint",
+            "--rubric",
+            str(sessions_dir),
+            "--context-file",
+            str(ctx),
+            "--params",
+            '{"port": 8000}',
+        ]
+    )
+    assert rc_lint_missing == 1
+    assert "invoice_name" in capsys.readouterr().err
+
+    bad_toml = tmp_path / "bad.toml"
+    bad_toml.write_text(
+        "[cua]\nmax_turns = 10\n\n[[criterion]]\n"
+        'id = "bad"\ndescription = "Broken {P:} placeholder."\n'
+    )
+    rc_lint_bad = cli_main(["lint", "--rubric", str(bad_toml), "--json"])
+    assert rc_lint_bad == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+    # Missing placeholder key when --params is supplied fails audit fast with exit 2.
     rc_missing = cli_main(
         [
             "audit",

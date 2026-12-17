@@ -20,7 +20,7 @@ from cua_verifier.executor import (
 )
 from cua_verifier.explorer import PydanticAiExplorer
 from cua_verifier.judge import MultimodalJudge, rejudge_run
-from cua_verifier.schema import load_rubric
+from cua_verifier.schema import lint_rubric, load_rubric
 from cua_verifier.session import BashPolicy
 from cua_verifier.target import AppTarget
 
@@ -205,6 +205,37 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
         )
     )
     return 2 if report.has_infra_error else 0
+
+
+def _cmd_lint(args: argparse.Namespace) -> int:
+    try:
+        params = _parse_params(args.params) if args.params else None
+    except (ValueError, OSError) as exc:
+        print(f"CUA lint error: {exc}", file=sys.stderr)
+        return 1
+    rubric, errors = lint_rubric(
+        Path(args.rubric),
+        context_path=Path(args.context_file) if args.context_file else None,
+        params=params,
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": not errors,
+                    "sessions": len(rubric.sessions) if rubric is not None else 0,
+                    "criteria": len(rubric.criteria) if rubric is not None else 0,
+                    "errors": errors,
+                },
+                indent=2,
+            )
+        )
+    elif errors:
+        for err in errors:
+            print(err, file=sys.stderr)
+    elif rubric is not None:
+        print(f"OK: {len(rubric.sessions)} session(s), {len(rubric.criteria)} criteria")
+    return 0 if not errors else 1
 
 
 async def _cmd_audit(args: argparse.Namespace) -> int:
@@ -413,6 +444,29 @@ def build_parser() -> argparse.ArgumentParser:
     _add_unmeasured_args(rej_p, default_policy)
     rej_p.add_argument("--out", help="Optional output path for rejudged CuaReport JSON")
 
+    lint_p = sub.add_parser(
+        "lint",
+        help="Statically check CUA TOML rubric files and placeholders.",
+    )
+    lint_p.add_argument(
+        "--rubric",
+        required=True,
+        help="Path to a .toml rubric file or directory of .toml files",
+    )
+    lint_p.add_argument(
+        "--context-file",
+        help="Optional shared CUA session context file (--context-file used by run)",
+    )
+    lint_p.add_argument(
+        "--params",
+        help="Optional JSON string or file for {P:name} placeholders (validates all keys exist)",
+    )
+    lint_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit lint result as JSON",
+    )
+
     audit_p = sub.add_parser(
         "audit",
         help="Pre-trial QA audit of instruction.md against a CUA TOML rubric.",
@@ -465,6 +519,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_run(args))
     if args.command == "rejudge":
         return asyncio.run(_cmd_rejudge(args))
+    if args.command == "lint":
+        return _cmd_lint(args)
     if args.command == "audit":
         return asyncio.run(_cmd_audit(args))
     return 1

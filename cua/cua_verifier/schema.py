@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 
 SCORE_MAP: dict[str, float] = {"pass": 1.0, "partial": 0.5, "fail": 0.0}
 _PARAM_RE = re.compile(r"\{P:([a-zA-Z0-9_]+)\}")
+_BROKEN_PARAM_RE = re.compile(r"\{P:(?:[^a-zA-Z0-9_}][^}\n]*|\s*\}|$)")
 _ALLOWED_TOML_TOP_KEYS = {"cua", "criterion"}
 _ALLOWED_CUA_KEYS = {"description", "max_turns"}
 _ALLOWED_CRITERION_KEYS = {
@@ -202,6 +203,63 @@ def load_rubric(
             f"Expected a .toml rubric file or directory of .toml files, got {path}"
         )
     return Rubric(sessions=[_load_session_toml(path, p, context)])
+
+
+def lint_rubric(
+    path: Path,
+    *,
+    context_path: Path | None = None,
+    params: dict[str, Any] | None = None,
+) -> tuple[Rubric | None, list[str]]:
+    """Statically validate TOML rubric files, schema, and `{P:...}` placeholders.
+
+    When `params` is omitted, valid `{P:name}` tokens are preserved so tasks that
+    generate parameters at runtime still lint cleanly.
+    """
+    errors: list[str] = []
+    if context_path is not None and not context_path.is_file():
+        return None, [f"Context file not found: {context_path}"]
+    context_text = context_path.read_text(encoding="utf-8") if context_path else ""
+
+    if path.is_dir():
+        toml_files = sorted(path.glob("*.toml"))
+        if not toml_files:
+            return None, [f"No .toml rubric files found in {path}"]
+    elif path.suffix != ".toml":
+        return None, [
+            f"Expected a .toml rubric file or directory of .toml files, got {path}"
+        ]
+    elif not path.is_file():
+        return None, [f"Rubric file not found: {path}"]
+    else:
+        toml_files = [path]
+
+    texts: list[tuple[Path, str]] = [
+        (p, p.read_text(encoding="utf-8")) for p in toml_files
+    ]
+    if context_path is not None:
+        texts.append((context_path, context_text))
+
+    for file_path, text in texts:
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if _BROKEN_PARAM_RE.search(line):
+                errors.append(
+                    f"{file_path.name}:{lineno}: malformed placeholder syntax: {line.strip()}"
+                )
+
+    if params is not None:
+        effective_params = dict(params)
+    else:
+        names = {name for _, text in texts for name in _PARAM_RE.findall(text)}
+        effective_params = {name: f"{{P:{name}}}" for name in names}
+
+    try:
+        rubric = load_rubric(path, params=effective_params, context=context_text)
+    except (ValueError, TypeError, tomllib.TOMLDecodeError) as exc:
+        errors.append(str(exc))
+        return None, errors
+
+    return (None, errors) if errors else (rubric, [])
 
 
 class StepRecord(BaseModel):

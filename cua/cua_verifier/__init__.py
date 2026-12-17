@@ -37,6 +37,7 @@ from cua_verifier.schema import (
     SessionSpec,
     StepRecord,
     TokenUsage,
+    lint_rubric,
     load_rubric,
     status_from_score,
 )
@@ -76,6 +77,7 @@ __all__ = [
     "aggregate_verdicts",
     "audit_rubric",
     "build_judge_payload",
+    "lint_rubric",
     "load_rubric",
     "majority_decided",
     "prune_screenshot_history",

@@ -19,11 +19,10 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
 
 from cua_verifier.schema import (
-    _PARAM_RE,
     Rubric,
     SessionSpec,
     TokenUsage,
-    load_rubric,
+    lint_rubric,
 )
 
 DEFAULT_AUDIT_PROMPT = Path(__file__).resolve().parent / "prompts" / "audit.md"
@@ -303,22 +302,16 @@ async def audit_rubric(
         _display_path(context_path, resolved_root) if context_path is not None else None
     )
 
+    rubric, lint_errors = lint_rubric(
+        rubric_path, context_path=context_path, params=params
+    )
+    if lint_errors or rubric is None:
+        raise ValueError("; ".join(lint_errors))
+
     toml_files = _discover_toml_files(rubric_path)
     toml_rels = [_display_path(p, resolved_root) for p in toml_files]
     toml_texts = [p.read_text(encoding="utf-8") for p in toml_files]
     context_text = context_path.read_text(encoding="utf-8") if context_path else ""
-
-    if params is not None:
-        effective_params = dict(params)
-    else:
-        names = {
-            name
-            for text in (*toml_texts, context_text)
-            for name in _PARAM_RE.findall(text)
-        }
-        effective_params = {name: f"{{P:{name}}}" for name in names}
-
-    rubric = load_rubric(rubric_path, params=effective_params, context=context_text)
 
     instr_text = instruction_path.read_text(encoding="utf-8")
     file_line_counts: dict[str, int] = {instr_rel: max(1, len(instr_text.splitlines()))}

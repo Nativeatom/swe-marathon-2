@@ -148,9 +148,17 @@ uv run --project cua cua-verify rejudge \
   --judge-samples 3
 ```
 
-## Pre-trial rubric audit
+## Linting and pre-trial rubric audit
 
-Check that the criteria in `sessions/*.toml` (plus any shared `--context-file`) match `instruction.md` before uploading a task. `cua-verify audit` checks each session TOML against `instruction.md`, then checks across all sessions for UI requirements left uncovered, emitting Oddish `ActionItem`-compatible JSON findings.
+Statically check rubric TOML syntax, schema, and `{P:...}` placeholders with `cua-verify lint`:
+
+```bash
+uv run --project cua cua-verify lint \
+  --rubric tasks/.../tests/cua/sessions \
+  --context-file tasks/.../tests/cua/context.md
+```
+
+Check that the criteria in `sessions/*.toml` (plus any shared `--context-file`) match `instruction.md` before uploading a task. `cua-verify audit` runs the same static lint first, then checks each session TOML against `instruction.md` and checks across all sessions for UI requirements left uncovered, emitting Oddish `ActionItem`-compatible JSON findings:
 
 ```bash
 uv run --project cua cua-verify audit \
@@ -160,7 +168,7 @@ uv run --project cua cua-verify audit \
   --model <provider:model>
 ```
 
-Exit codes: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error.
+Exit codes for `audit`: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error.
 
 ## Development
 
