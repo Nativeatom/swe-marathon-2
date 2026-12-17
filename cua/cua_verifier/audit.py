@@ -8,14 +8,9 @@ Emits findings compatible with Oddish's pre-trial `ActionItem` contract (`source
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import json
-import os
 import re
-import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
@@ -207,166 +202,6 @@ def _resolved_model(messages: list[Any], fallback: str) -> str:
         if isinstance(msg, ModelResponse) and msg.model_name:
             return msg.model_name
     return fallback
-
-
-def _resolve_auto_model() -> str:
-    """Pick an available model backend: hosted API keys first, then signed-in local CLIs."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        return "anthropic:claude-sonnet-4-6"
-    if os.environ.get("OPENAI_API_KEY"):
-        return "openai:gpt-5.2"
-    if shutil.which("claude"):
-        return "claude-cli"
-    if shutil.which("codex"):
-        return "codex-cli"
-    raise RuntimeError(
-        "No audit model available: set ANTHROPIC_API_KEY / OPENAI_API_KEY, "
-        "sign in to `claude` or `codex` CLI, or pass --structural-only."
-    )
-
-
-def _strict_json_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
-    """Return JSON schema with every object's properties marked required (needed by Codex)."""
-    schema = model_cls.model_json_schema()
-
-    def _visit(node: Any) -> None:
-        if isinstance(node, dict):
-            if "properties" in node and isinstance(node["properties"], dict):
-                node["required"] = list(node["properties"].keys())
-                node["additionalProperties"] = False
-            for val in node.values():
-                _visit(val)
-        elif isinstance(node, list):
-            for item in node:
-                _visit(item)
-
-    _visit(schema)
-    return schema
-
-
-async def _run_cli_subprocess(
-    cmd: list[str],
-    stdin_text: str,
-    *,
-    label: str,
-    timeout_s: float = 300.0,
-) -> tuple[int, bytes, bytes]:
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        raw_out, raw_err = await asyncio.wait_for(
-            proc.communicate(stdin_text.encode("utf-8")), timeout=timeout_s
-        )
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise RuntimeError(f"{label} timed out after {timeout_s:.0f}s") from None
-    return proc.returncode if proc.returncode is not None else -1, raw_out, raw_err
-
-
-async def _run_claude_cli(
-    prompt: str,
-    system_prompt: str,
-    model_alias: str | None,
-    *,
-    timeout_s: float = 300.0,
-) -> tuple[_PassFindingsOutput, str]:
-    """Run one structured audit pass via the signed-in `claude` CLI (no API key required)."""
-    cmd = [
-        "claude",
-        "-p",
-        "--output-format",
-        "json",
-        "--no-session-persistence",
-        "--tools",
-        "",
-        "--system-prompt",
-        system_prompt,
-        "--json-schema",
-        json.dumps(_PassFindingsOutput.model_json_schema()),
-    ]
-    if model_alias:
-        cmd.extend(["--model", model_alias])
-    rc, raw_out, raw_err = await _run_cli_subprocess(
-        cmd, prompt, label="claude CLI", timeout_s=timeout_s
-    )
-    if rc != 0:
-        detail = (raw_err or raw_out).decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"claude CLI exited {rc}: {detail[:500]}")
-    envelope = json.loads(raw_out.decode("utf-8"))
-    if envelope.get("is_error"):
-        raise RuntimeError(f"claude CLI error: {envelope.get('result')}")
-    structured = envelope.get("structured_output")
-    parsed = (
-        _PassFindingsOutput.model_validate(structured)
-        if structured is not None
-        else _PassFindingsOutput.model_validate_json(str(envelope.get("result", "")))
-    )
-    return parsed, model_alias or "claude-cli"
-
-
-async def _run_codex_cli(
-    prompt: str,
-    system_prompt: str,
-    model_name: str | None,
-    *,
-    timeout_s: float = 300.0,
-) -> tuple[_PassFindingsOutput, str]:
-    """Run one structured audit pass via the signed-in `codex exec` CLI (no API key required)."""
-    with TemporaryDirectory(prefix="cua-audit-") as tmp:
-        scratch = Path(tmp)
-        schema_path = scratch / "output-schema.json"
-        reply_path = scratch / "reply.json"
-        schema_path.write_text(
-            json.dumps(_strict_json_schema(_PassFindingsOutput)), encoding="utf-8"
-        )
-        cmd = [
-            "codex",
-            "exec",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--skip-git-repo-check",
-            "--disable",
-            "shell_tool",
-            "--disable",
-            "apps",
-            "-s",
-            "read-only",
-            "-C",
-            tmp,
-            "-c",
-            "analytics.enabled=false",
-            "-c",
-            "feedback.enabled=false",
-            "-c",
-            'web_search="disabled"',
-            "-c",
-            "project_doc_max_bytes=0",
-            "--output-schema",
-            str(schema_path),
-            "--output-last-message",
-            str(reply_path),
-        ]
-        if model_name:
-            cmd.extend(["-m", model_name])
-        cmd.append("-")
-        rc, raw_out, raw_err = await _run_cli_subprocess(
-            cmd,
-            f"{system_prompt}\n\n---\n\n{prompt}",
-            label="codex CLI",
-            timeout_s=timeout_s,
-        )
-        if rc != 0 or not reply_path.is_file():
-            detail = (raw_err or raw_out).decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"codex CLI exited {rc}: {detail[:500]}")
-        parsed = _PassFindingsOutput.model_validate_json(
-            reply_path.read_text(encoding="utf-8")
-        )
-    return parsed, model_name or "codex-cli"
 
 
 def _struct_finding(
@@ -600,8 +435,8 @@ async def audit_rubric(
     - Pass 1: one LLM call per session TOML checking every criterion against `instruction.md`.
     - Pass 2: one LLM call across all sessions checking for uncovered UI requirements.
     """
-    if not structural_only and (model is None or model == "auto"):
-        model = _resolve_auto_model()
+    if not structural_only and model is None:
+        raise ValueError("audit_rubric() requires `model` unless structural_only=True")
 
     resolved_root = task_root or instruction_path.resolve().parent
     instr_rel = _display_path(instruction_path, resolved_root)
@@ -669,60 +504,26 @@ async def audit_rubric(
         _number_lines(context_text) if context_text is not None else None,
     )
 
-    transport = "pydantic-ai"
-    cli_kind: str | None = None
-    cli_submodel: str | None = None
-    if isinstance(model, str) and (
-        model == "claude-cli" or model.startswith("claude-cli:")
-    ):
-        cli_kind = "claude-cli"
-        cli_submodel = model.split(":", 1)[1] if ":" in model else None
-        transport = "claude-cli"
-    elif isinstance(model, str) and (
-        model == "codex-cli" or model.startswith("codex-cli:")
-    ):
-        cli_kind = "codex-cli"
-        cli_submodel = model.split(":", 1)[1] if ":" in model else None
-        transport = "codex-cli"
-
-    agent = (
-        None
-        if cli_kind is not None
-        else Agent(
-            model=model,
-            system_prompt=system_prompt,
-            output_type=_PassFindingsOutput,
-            capabilities=[
-                RetryOnModelErrors(
-                    max_attempts=model_retries,
-                    initial_delay=2.0,
-                    max_delay=60.0,
-                ),
-                Caching(),
-            ],
-        )
+    agent = Agent(
+        model=model,
+        system_prompt=system_prompt,
+        output_type=_PassFindingsOutput,
+        capabilities=[
+            RetryOnModelErrors(
+                max_attempts=model_retries,
+                initial_delay=2.0,
+                max_delay=60.0,
+            ),
+            Caching(),
+        ],
     )
 
-    total_usage: TokenUsage | None = TokenUsage() if agent is not None else None
+    total_usage = TokenUsage()
     resolved_name = model_label
 
     async def _run_pass(prompt_text: str) -> _PassFindingsOutput:
         nonlocal total_usage, resolved_name
-        if cli_kind == "claude-cli":
-            out, resolved = await _run_claude_cli(
-                prompt_text, system_prompt, cli_submodel
-            )
-            resolved_name = resolved
-            return out
-        if cli_kind == "codex-cli":
-            out, resolved = await _run_codex_cli(
-                prompt_text, system_prompt, cli_submodel
-            )
-            resolved_name = resolved
-            return out
-        assert agent is not None
         res = await agent.run(prompt_text)
-        assert total_usage is not None
         total_usage = _add_usage(total_usage, res.usage)
         resolved_name = _resolved_model(list(res.all_messages()), resolved_name)
         return res.output
@@ -762,7 +563,6 @@ async def audit_rubric(
         sessions_audited=len(rubric.sessions),
         criteria_audited=len(rubric.criteria),
         provenance={
-            "transport": transport,
             "audit_prompt_sha256": prompt_sha,
             "instruction_sha256": hashlib.sha256(
                 instr_text.encode("utf-8")

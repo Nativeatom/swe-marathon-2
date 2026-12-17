@@ -440,11 +440,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_p.add_argument(
         "--model",
-        default="auto",
-        help=(
-            "Model backend: 'auto' (API key if set, else signed-in claude/codex CLI), "
-            "'claude-cli[:alias]', 'codex-cli[:model]', or any Pydantic AI model string"
-        ),
+        default="anthropic:claude-sonnet-4-6",
+        help="Pydantic AI model string for semantic audit passes",
     )
     audit_p.add_argument(
         "--structural-only",
