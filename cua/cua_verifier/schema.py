@@ -205,6 +205,21 @@ def load_rubric(
     return Rubric(sessions=[_load_session_toml(path, p, context)])
 
 
+def _resolve_toml_files(path: Path) -> list[Path]:
+    if path.is_dir():
+        files = sorted(path.glob("*.toml"))
+        if not files:
+            raise ValueError(f"No .toml rubric files found in {path}")
+        return files
+    if path.suffix != ".toml":
+        raise ValueError(
+            f"Expected a .toml rubric file or directory of .toml files, got {path}"
+        )
+    if not path.is_file():
+        raise FileNotFoundError(f"Rubric file not found: {path}")
+    return [path]
+
+
 def lint_rubric(
     path: Path,
     *,
@@ -221,18 +236,10 @@ def lint_rubric(
         return None, [f"Context file not found: {context_path}"]
     context_text = context_path.read_text(encoding="utf-8") if context_path else ""
 
-    if path.is_dir():
-        toml_files = sorted(path.glob("*.toml"))
-        if not toml_files:
-            return None, [f"No .toml rubric files found in {path}"]
-    elif path.suffix != ".toml":
-        return None, [
-            f"Expected a .toml rubric file or directory of .toml files, got {path}"
-        ]
-    elif not path.is_file():
-        return None, [f"Rubric file not found: {path}"]
-    else:
-        toml_files = [path]
+    try:
+        toml_files = _resolve_toml_files(path)
+    except (FileNotFoundError, ValueError) as exc:
+        return None, [str(exc)]
 
     texts: list[tuple[Path, str]] = [
         (p, p.read_text(encoding="utf-8")) for p in toml_files

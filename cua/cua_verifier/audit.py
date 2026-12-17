@@ -22,6 +22,7 @@ from cua_verifier.schema import (
     Rubric,
     SessionSpec,
     TokenUsage,
+    _resolve_toml_files,
     lint_rubric,
 )
 
@@ -61,7 +62,7 @@ class AuditFinding(BaseModel):
     # Exact Oddish ActionItem fields.
     source: Literal["pre_trial"] = "pre_trial"
     problem_type: Literal["mismatch", "incompleteness"]
-    dimension: Literal["verifier", "info_leakage"] = "verifier"
+    dimension: Literal["verifier"] = "verifier"
     tier: Literal["high", "low"]
     file: str = Field(
         min_length=1,
@@ -122,21 +123,6 @@ class AuditReport(BaseModel):
     @property
     def passed(self) -> bool:
         return self.high_count == 0
-
-
-def _discover_toml_files(rubric_path: Path) -> list[Path]:
-    if rubric_path.is_dir():
-        files = sorted(rubric_path.glob("*.toml"))
-        if not files:
-            raise ValueError(f"No .toml rubric files found in {rubric_path}")
-        return files
-    if rubric_path.suffix != ".toml":
-        raise ValueError(
-            f"Expected a .toml rubric file or directory of .toml files, got {rubric_path}"
-        )
-    if not rubric_path.is_file():
-        raise FileNotFoundError(f"Rubric file not found: {rubric_path}")
-    return [rubric_path]
 
 
 def _display_path(path: Path, task_root: Path | None) -> str:
@@ -260,7 +246,7 @@ def _format_coverage_pass_prompt(
         [
             shared_prefix,
             "",
-            "## Pass 2: Reverse Coverage Audit (All Sessions Combined)",
+            "## Pass 2: Uncovered UI Requirements (All Sessions)",
             "\n".join(catalog_lines),
             "",
             (
@@ -285,8 +271,7 @@ async def audit_rubric(
 ) -> AuditReport:
     """Audit alignment between `instruction.md` and a CUA rubric (file or directory).
 
-    - Validates the rubric via `load_rubric()` up front (preserving `{P:...}` placeholders when
-      `params` is omitted).
+    - Runs `lint_rubric()` up front (preserving `{P:...}` placeholders when `params` is omitted).
     - Pass 1: one LLM call per session TOML checking every criterion against `instruction.md`.
     - Pass 2: one LLM call across all sessions checking for uncovered UI requirements.
     """
@@ -308,7 +293,7 @@ async def audit_rubric(
     if lint_errors or rubric is None:
         raise ValueError("; ".join(lint_errors))
 
-    toml_files = _discover_toml_files(rubric_path)
+    toml_files = _resolve_toml_files(rubric_path)
     toml_rels = [_display_path(p, resolved_root) for p in toml_files]
     toml_texts = [p.read_text(encoding="utf-8") for p in toml_files]
     context_text = context_path.read_text(encoding="utf-8") if context_path else ""
@@ -356,7 +341,7 @@ async def audit_rubric(
         resolved_name = _resolved_model(list(res.all_messages()), resolved_name)
         return res.output
 
-    # Pass 1: exhaustive per-session forward audit.
+    # Pass 1: check every criterion in each session against instruction.md.
     for session, rel, raw_toml in zip(
         rubric.sessions, toml_rels, toml_texts, strict=True
     ):
@@ -367,7 +352,7 @@ async def audit_rubric(
         for item in out.findings:
             findings.append(_clamp_finding(item, file_line_counts, fallback_file=rel))
 
-    # Pass 2: reverse coverage audit across all sessions combined.
+    # Pass 2: check instruction.md for uncovered UI requirements across all sessions.
     cov_prompt = _format_coverage_pass_prompt(
         shared_prefix, instr_rel, rubric, toml_rels
     )

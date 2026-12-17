@@ -2425,7 +2425,7 @@ def test_audit_rubric_two_pass_and_line_clamping(tmp_path: Path) -> None:
     assert len(prompts_seen) == 3  # 2 session forward passes + 1 reverse coverage pass
     assert "1: Build a CAD viewer." in prompts_seen[0]
     assert "Left pane is submission" in prompts_seen[0]
-    assert "Pass 2: Reverse Coverage Audit" in prompts_seen[2]
+    assert "Pass 2: Uncovered UI Requirements" in prompts_seen[2]
     assert report.sessions_audited == 2
     assert report.criteria_audited == 2
     assert report.high_count == 1
