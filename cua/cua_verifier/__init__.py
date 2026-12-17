@@ -5,7 +5,6 @@ from cua_verifier.audit import (
     AuditFinding,
     AuditReport,
     audit_rubric,
-    run_structural_checks,
 )
 from cua_verifier.browser import BrowserSession
 from cua_verifier.desktop import DesktopSession
@@ -83,7 +82,6 @@ __all__ = [
     "rejudge_run",
     "run_cua",
     "run_guarded_bash",
-    "run_structural_checks",
     "select_shots_for_criterion",
     "status_from_score",
     "write_reward_outputs",

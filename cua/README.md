@@ -150,25 +150,17 @@ uv run --project cua cua-verify rejudge \
 
 ## Pre-trial rubric audit
 
-Check that every criterion in `sessions/*.toml` (plus any shared `--context-file`) matches `instruction.md` before uploading a task. `cua-verify audit` runs deterministic structural checks first, then audits each session TOML against `instruction.md` and checks reverse UI coverage across all sessions. Findings follow Oddish's pre-trial `ActionItem` JSON fields (`source`, `problem_type`, `dimension`, `tier: "high"|"low"`, `file`, `line_start`, `line_end`, `title`, `detail`, `recommendation`).
+Check that the criteria in `sessions/*.toml` (plus any shared `--context-file`) match `instruction.md` before uploading a task. `cua-verify audit` checks each session TOML against `instruction.md`, then checks across all sessions for UI requirements left uncovered, emitting Oddish `ActionItem`-compatible JSON findings.
 
 ```bash
-# Full audit (requires provider API key for --model):
 uv run --project cua cua-verify audit \
   --instruction tasks/.../instruction.md \
   --rubric tasks/.../tests/cua/sessions \
   --context-file tasks/.../tests/cua/context.md \
-  --model anthropic:claude-sonnet-4-6
-
-# Zero-LLM structural preflight check (schema, placeholders, leaked generator headers):
-uv run --project cua cua-verify audit \
-  --instruction tasks/.../instruction.md \
-  --rubric tasks/.../tests/cua/sessions \
-  --context-file tasks/.../tests/cua/context.md \
-  --structural-only
+  --model <provider:model>
 ```
 
-Exit codes: `0` when zero `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error.
+Exit codes: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error.
 
 ## Development
 

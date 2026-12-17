@@ -213,11 +213,10 @@ async def _cmd_audit(args: argparse.Namespace) -> int:
         report = await audit_rubric(
             Path(args.instruction),
             Path(args.rubric),
-            model=None if args.structural_only else args.model,
+            model=args.model,
             context_path=Path(args.context_file) if args.context_file else None,
             params=params,
             task_root=Path(args.task_root) if args.task_root else None,
-            structural_only=args.structural_only,
         )
     except (FileNotFoundError, ValueError, TypeError, RuntimeError) as exc:
         print(f"CUA audit error: {exc}", file=sys.stderr)
@@ -440,13 +439,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_p.add_argument(
         "--model",
-        default="anthropic:claude-sonnet-4-6",
-        help="Pydantic AI model string for semantic audit passes",
-    )
-    audit_p.add_argument(
-        "--structural-only",
-        action="store_true",
-        help="Run zero-LLM deterministic structural checks only (preflight/CI mode)",
+        required=True,
+        help="Pydantic AI model string for the auditor",
     )
     audit_p.add_argument("--out", help="Optional output path for AuditReport JSON")
 
