@@ -168,7 +168,7 @@ uv run --project cua cua-verify audit \
   --model <provider:model>
 ```
 
-Exit codes for `audit`: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error.
+Exit codes for `audit`: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error. To run the same review inside a local coding-agent session without a separate provider API key, use [`resources/skills/cua-audit/SKILL.md`](../resources/skills/cua-audit/SKILL.md).
 
 ## Development
 
