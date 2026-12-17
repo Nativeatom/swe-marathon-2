@@ -148,6 +148,27 @@ uv run --project cua cua-verify rejudge \
   --judge-samples 3
 ```
 
+## Pre-trial rubric audit
+
+Check that every criterion in `sessions/*.toml` (plus any shared `--context-file`) matches `instruction.md` before uploading a task. `cua-verify audit` runs deterministic structural checks first, then audits each session TOML against `instruction.md` and checks reverse UI coverage across all sessions. Findings follow Oddish's pre-trial `ActionItem` JSON fields (`source`, `problem_type`, `dimension`, `tier: "high"|"low"`, `file`, `line_start`, `line_end`, `title`, `detail`, `recommendation`).
+
+```bash
+# Default (--model auto): uses ANTHROPIC_API_KEY / OPENAI_API_KEY when set,
+# otherwise falls back to your signed-in local `claude` or `codex` CLI.
+uv run --project cua cua-verify audit \
+  --instruction tasks/.../instruction.md \
+  --rubric tasks/.../tests/cua/sessions \
+  --context-file tasks/.../tests/cua/context.md
+
+# Explicit backends or zero-LLM preflight check:
+uv run --project cua cua-verify audit --instruction ... --rubric ... --model claude-cli
+uv run --project cua cua-verify audit --instruction ... --rubric ... --model codex-cli
+uv run --project cua cua-verify audit --instruction ... --rubric ... --model anthropic:claude-sonnet-4-6
+uv run --project cua cua-verify audit --instruction ... --rubric ... --structural-only
+```
+
+Exit codes: `0` when zero `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or backend error.
+
 ## Development
 
 ```bash

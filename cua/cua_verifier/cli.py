@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from cua_verifier.audit import audit_rubric
 from cua_verifier.executor import (
     CuaInfraError,
     Policy,
@@ -206,6 +207,30 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
     return 2 if report.has_infra_error else 0
 
 
+async def _cmd_audit(args: argparse.Namespace) -> int:
+    params = _parse_params(args.params) if args.params else None
+    try:
+        report = await audit_rubric(
+            Path(args.instruction),
+            Path(args.rubric),
+            model=None if args.structural_only else args.model,
+            context_path=Path(args.context_file) if args.context_file else None,
+            params=params,
+            task_root=Path(args.task_root) if args.task_root else None,
+            structural_only=args.structural_only,
+        )
+    except (FileNotFoundError, ValueError, TypeError, RuntimeError) as exc:
+        print(f"CUA audit error: {exc}", file=sys.stderr)
+        return 2
+    payload = report.model_dump_json(indent=2) + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    print(payload, end="")
+    return 0 if report.passed else 1
+
+
 def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> None:
     p.add_argument(
         "--unmeasured",
@@ -389,6 +414,45 @@ def build_parser() -> argparse.ArgumentParser:
     _add_unmeasured_args(rej_p, default_policy)
     rej_p.add_argument("--out", help="Optional output path for rejudged CuaReport JSON")
 
+    audit_p = sub.add_parser(
+        "audit",
+        help="Pre-trial QA audit of instruction.md against a CUA TOML rubric.",
+    )
+    audit_p.add_argument(
+        "--instruction", required=True, help="Path to the task instruction.md"
+    )
+    audit_p.add_argument(
+        "--rubric",
+        required=True,
+        help="Path to a .toml rubric file or directory of .toml files",
+    )
+    audit_p.add_argument(
+        "--context-file",
+        help="Optional shared CUA session context file (--context-file used by run)",
+    )
+    audit_p.add_argument(
+        "--params",
+        help="Optional JSON string or file for {P:name} placeholders (validates all keys exist)",
+    )
+    audit_p.add_argument(
+        "--task-root",
+        help="Optional task root for task-relative finding file paths (defaults to instruction.md's folder)",
+    )
+    audit_p.add_argument(
+        "--model",
+        default="auto",
+        help=(
+            "Model backend: 'auto' (API key if set, else signed-in claude/codex CLI), "
+            "'claude-cli[:alias]', 'codex-cli[:model]', or any Pydantic AI model string"
+        ),
+    )
+    audit_p.add_argument(
+        "--structural-only",
+        action="store_true",
+        help="Run zero-LLM deterministic structural checks only (preflight/CI mode)",
+    )
+    audit_p.add_argument("--out", help="Optional output path for AuditReport JSON")
+
     return parser
 
 
@@ -410,6 +474,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_run(args))
     if args.command == "rejudge":
         return asyncio.run(_cmd_rejudge(args))
+    if args.command == "audit":
+        return asyncio.run(_cmd_audit(args))
     return 1
 
 
