@@ -15,7 +15,7 @@ Use `problem_type = "mismatch"` for rubric-vs-instruction conflicts and rubric c
 Use `problem_type = "incompleteness"` for missing coverage:
 - `T2-02` (`low`): A clear, user-facing UI/interactive requirement promised in `instruction.md` has no matching CUA criterion across any session. Use `low` because a separate deterministic test script may cover non-UI parts.
 
-## Anti-false-positive rules
+## What not to flag
 1. Testing a concrete valid input or workflow of a *disclosed* requirement is ALIGNED, not `T1-11` (e.g. `instruction.md` asks for STL export, and a criterion exports a cube to STL).
 2. Runtime placeholders like `{P:size_factor}` are filled dynamically per trial — do not flag `{P:...}` placeholders as undisclosed values unless the underlying constraint itself contradicts `instruction.md`.
 3. Every finding MUST quote exact verbatim text from `instruction.md` (or `"(not mentioned in instruction.md)"`) and from the rubric/context (or `"(no matching criterion)"`) BEFORE assigning `check_code` and `tier`.
