@@ -1,29 +1,23 @@
 ---
 name: cua-qa
-description: Plan or review computer-use (CUA) grading. Discover reference workflows, audit coverage, challenge a verifier with realistic counterexamples, or investigate a saved grade.
+description: Plan or review computer-use (CUA) grading, check coverage against a reference app, challenge a verifier or investigate a saved grade.
 ---
 
 # Design and check a CUA verifier
 
-For a focused question, start at the relevant step. For readiness, work
-through all four on one revision. A focused finding can stay inline.
-For repeatable checks, keep private evidence in
-`<task>/experiment/cua-qa/<snapshot>/`. Record the step, revision and local
-changes. Reuse matching artifacts and start a new snapshot if inputs change.
+For a focused question, use the relevant step. For readiness, review one
+revision through all three steps. Keep private evidence under
+`<task>/experiment/cua-qa/<snapshot>/` when you need to reproduce a result.
+Identify the task step, revision and any local changes.
 
-## 1. Discover the workflows
+## 1. Review coverage
 
-Start from the brief before reading the grader. [Explore the reference](references/discover.md)
-and note each important action and observable result. Reuse the author's
-coverage notes. Flag scope decisions for the author. A draft can stop here.
+Read the brief and [check the reference](references/audit.md) before looking
+at the grader. For a new task, propose the checks that would distinguish a
+working app from a broken one. For an existing task, trace each important
+behavior to an assertion and each grading restriction back to the brief.
 
-## 2. Audit the checks
-
-Use the [audit checklist](references/audit.md). Map each workflow to the
-assertion or CUA observation that would catch a wrong result. Check what
-the runner actually executes and which decisions change credit.
-
-## 3. Challenge the verifier
+## 2. Challenge the verifier
 
 Start with the most consequential assumption the author's cases leave open.
 [Try to disprove it](references/challenge.md) with a plausible broken
@@ -32,7 +26,7 @@ path. Check whether another test already catches it. Keep the smallest
 reproducible case or explain what ruled it out. For readiness, repeat for
 other risks that could change the recommendation. Name any you couldn't test.
 
-## 4. Validate grades
+## 3. Validate grades
 
 Record independently established expectations before grading. Leave uncertain
 criteria unlabeled. Reuse matching runs or start fresh for each build.
@@ -47,10 +41,17 @@ Inspect discrepancies, expected failures, retry reversals and a sample of passes
    (`shots_judged` when available) and command output. Archives may omit frames.
 3. Do those observations support the grade and reason? Reproduce doubtful steps.
 
+For Judge changes, [rejudge saved evidence](../../../cua/README.md#offline-re-judging).
+Compare `shots_judged` and command output before attributing a changed grade
+to the Judge. Run the app again if the build, scenario, inputs or Explorer
+changed. Flag any grade change you can't explain.
+
 ## Report the decision
 
-Lead with the strongest evidence. Cite each affected workflow, criterion,
-reproduction, smallest fix and rerun. Keep routine passes in the artifacts.
+Give one decision. Group findings by cause and lead with the strongest
+evidence. For each, cite the criterion or missing requirement, file and
+line. Explain the impact, smallest fix and how to verify it. Keep routine
+passes in the artifacts.
 
 - **Needs revision** when an important behavior lacks a meaningful check,
   a valid approach loses credit or a confirmed grading error affects credit.

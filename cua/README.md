@@ -174,8 +174,8 @@ It launches no app and assigns no reward.
   screenshot after pressing Stop cannot show that playback advanced.
 - The final review uses the full session files, including levels and weights,
   to check workflow coverage, partial credit and dependencies. Optionally pass
-  `--coverage-file <path>` to send `workflows.md`, deterministic tests or
-  coverage notes to this call. Without it, coverage claims concern CUA alone.
+  `--coverage-file <path>` to include existing tests or reference notes in
+  this call. Without it, coverage claims concern CUA alone.
 
 ```bash
 uv run --project cua cua-verify audit \
@@ -199,6 +199,14 @@ Blocked checks produce a report with `passed=false` and exit `2`. Invalid inputs
 provider errors or invalid replies after retries also exit `2`. For a review in
 a local coding-agent session without a separate provider key, use the
 [local audit checklist](../resources/skills/cua-qa/references/audit.md).
+
+When changing the reviewer, run the [opt-in cases](tests/test_audit_live.py)
+with a configured provider. They compare a sound rubric with three variants
+that omit a form, impose an arbitrary color or accept a stale value.
+
+```bash
+CUA_AUDIT_MODEL='<provider:model>' uv run --project cua --frozen pytest -q cua/tests/test_audit_live.py
+```
 
 ## Validate saved runs
 

@@ -308,7 +308,7 @@ async def audit_rubric(
         rubric_path: Single TOML file or directory of sessions.
         model: Pydantic AI model or provider name for the audit.
         context_path: Optional shared Explorer context.
-        coverage_path: Optional workflow inventory or test source for the final call.
+        coverage_path: Optional test source or reference notes for the final call.
         params: Trial parameters for lint validation. Omit to preserve placeholders.
         task_root: Base for reported paths, defaulting to the brief's directory.
         system_prompt_path: Markdown audit rules to send to the model.

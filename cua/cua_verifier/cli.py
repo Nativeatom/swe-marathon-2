@@ -525,7 +525,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     audit_p.add_argument(
         "--coverage-file",
-        help="Workflow inventory, coverage notes or test source sent only to the final audit call",
+        help="Test source or reference notes sent only to the final audit call",
     )
     audit_p.add_argument(
         "--params",

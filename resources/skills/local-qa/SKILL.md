@@ -180,7 +180,7 @@ If the grader uses a computer-use agent, include the [CUA coverage
 review](../cua-qa/references/audit.md) in Audit A. Have the same reviewer
 [challenge](../cua-qa/references/challenge.md) the most consequential gap
 that a quick offline probe can test. Give that reviewer the
-current workflow inventory and saved results if available. Keep private
+reference notes and saved results if available. Keep private
 controls out of the black-box brief. Merge findings once and list missing
 runs as unverified. The quick-check and offline limits still apply.
 
