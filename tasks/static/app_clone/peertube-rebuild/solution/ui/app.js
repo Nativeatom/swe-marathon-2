@@ -1,0 +1,400 @@
+"use strict";
+
+/** Local UI state. The session token remains in this browser tab only. */
+const state = {
+  token: sessionStorage.getItem("peertube_local_token") || "",
+  user: null,
+  channel: null,
+  videos: [],
+  following: [],
+  selected: null,
+  privateObjectUrl: null,
+  authMode: "login",
+  refreshTimer: null,
+};
+
+/** Return a required page element by its stable ID. @param {string} id @returns {HTMLElement} */
+function element(id) {
+  const found = document.getElementById(id);
+  if (!found) throw new Error(`Missing UI element: ${id}`);
+  return found;
+}
+
+/** Show a short success or failure notice for an API action. @param {string} message @param {boolean} error @returns {void} */
+function notice(message, error = false) {
+  const box = element("notice");
+  box.textContent = message;
+  box.classList.toggle("error", error);
+  box.hidden = false;
+  clearTimeout(notice.timer);
+  notice.timer = setTimeout(() => { box.hidden = true; }, 5000);
+}
+
+/** Call the same-origin JSON API and reject non-2xx responses with its public error. @param {string} path @param {RequestInit} options @returns {Promise<any>} */
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+  if (options.body && typeof options.body === "string") headers.set("Content-Type", "application/json");
+  const response = await fetch(path, { ...options, headers });
+  const raw = await response.text();
+  let data = {};
+  if (raw) {
+    try { data = JSON.parse(raw); } catch { throw new Error(`HTTP ${response.status}: invalid JSON response`); }
+  }
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+/** Select one workspace panel and update navigation. @param {string} name @returns {void} */
+function showView(name) {
+  for (const view of ["browse", "watch", "channel", "upload", "lives", "following"]) element(`${view}View`).hidden = view !== name;
+  document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/** Format seconds from video metadata for cards and details. @param {number|null|undefined} seconds @returns {string} */
+function duration(seconds) {
+  if (!Number.isFinite(seconds)) return "Processing";
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** Update the top bar with the active account or login action. @returns {void} */
+function renderAccount() {
+  element("authButton").textContent = state.user ? `${state.user.username} · Sign out` : "Sign in / Register";
+}
+
+/** Probe server readiness without changing any account or channel state. @returns {Promise<void>} */
+async function refreshHealth() {
+  const badge = element("healthBadge");
+  try {
+    await api("/health");
+    badge.textContent = "Server online";
+    badge.className = "health-badge good";
+  } catch {
+    badge.textContent = "Server unavailable";
+    badge.className = "health-badge bad";
+  }
+}
+
+/** Restore a tab session, clearing an expired token before other requests. @returns {Promise<void>} */
+async function restoreAccount() {
+  if (!state.token) { renderAccount(); return; }
+  try { state.user = await api("/api/me"); }
+  catch { state.token = ""; sessionStorage.removeItem("peertube_local_token"); }
+  renderAccount();
+}
+
+/** Create one DOM node with safe text content and optional CSS class. @param {string} tag @param {string} text @param {string} className @returns {HTMLElement} */
+function node(tag, text = "", className = "") {
+  const result = document.createElement(tag);
+  result.textContent = text;
+  if (className) result.className = className;
+  return result;
+}
+
+/** Render the current channel's name, ownership controls, and public link. @returns {void} */
+function renderChannel() {
+  const channel = state.channel;
+  element("channelSummary").textContent = channel ? `${channel.name} · ID ${channel.id} · Owner ${channel.owner_id}` : "No channel selected.";
+  element("channelHint").textContent = channel ? `Viewing ${channel.name}. Enter another ID to switch channels.` : "Enter a channel ID or create a channel in Channels.";
+  element("videoHeading").textContent = channel ? `Videos from ${channel.name}` : "Channel videos";
+  element("renameInput").value = channel?.name || "";
+  element("renameChannelForm").hidden = !channel || channel.owner_id !== state.user?.id;
+  const link = element("publicChannelLink");
+  link.hidden = !channel;
+  if (channel) link.href = `/channels/${channel.id}`;
+  renderFollowButton();
+}
+
+/** Reflect the current channel's subscription state for the signed-in viewer. @returns {void} */
+function renderFollowButton() {
+  const button = element("followButton");
+  const channel = state.channel;
+  button.hidden = !channel || !state.user || channel.owner_id === state.user.id;
+  const follows = channel && state.following.some(item => item.id === channel.id);
+  button.textContent = follows ? "Unfollow" : "Follow channel";
+  button.className = follows ? "button subtle" : "button primary";
+}
+
+/** Render the account's channel subscriptions and navigation to their videos. @returns {void} */
+function renderFollowing() {
+  const list = element("followingList");
+  list.replaceChildren();
+  if (!state.user || !state.following.length) {
+    list.append(node("div", state.user ? "You have not followed any channels yet." : "Sign in to view your following list.", "empty card"));
+    return;
+  }
+  for (const channel of state.following) {
+    const row = node("article", "", "card following-row");
+    const info = node("div");
+    info.append(node("h3", channel.name), node("p", `@${channel.owner_username} · Channel ${channel.id}`, "muted"));
+    const actions = node("div", "", "follow-actions");
+    const open = node("button", "View videos", "button dark");
+    open.addEventListener("click", async () => {
+      try { await loadChannel(channel.id); showView("browse"); }
+      catch (error) { notice(error.message, true); }
+    });
+    const unfollow = node("button", "Unfollow", "button subtle");
+    unfollow.addEventListener("click", () => changeFollow(channel.id, false, unfollow));
+    actions.append(open, unfollow);
+    row.append(info, actions);
+    list.append(row);
+  }
+}
+
+/** Retrieve only the current account's subscriptions and redraw the controls. @returns {Promise<void>} */
+async function refreshFollowing() {
+  const token = state.token;
+  const following = state.user ? (await api("/api/me/following")).data : [];
+  if (token !== state.token) return;
+  state.following = following;
+  renderFollowing();
+  renderFollowButton();
+}
+
+/** Change a channel subscription using the authenticated session. @param {number} id @param {boolean} follow @param {HTMLButtonElement} button @returns {Promise<void>} */
+async function changeFollow(id, follow, button) {
+  if (!state.user) return;
+  button.disabled = true;
+  try {
+    await api(`/api/channels/${id}/follow`, { method: follow ? "PUT" : "DELETE" });
+    await refreshFollowing();
+    notice(follow ? "Channel followed" : "Channel unfollowed");
+  } catch (error) { notice(error.message, true); }
+  finally { button.disabled = false; }
+}
+
+/** Read one channel and its visible videos and live records by ID. @param {number} id @returns {Promise<void>} */
+async function loadChannel(id) {
+  const channel = await api(`/api/channels/${id}`);
+  state.channel = channel;
+  localStorage.setItem("peertube_local_channel", String(id));
+  element("channelInput").value = String(id);
+  renderChannel();
+  await Promise.all([refreshVideos(), refreshLives()]);
+}
+
+/** Build a video card without inserting untrusted title text as HTML. @param {object} video @returns {HTMLElement} */
+function videoCard(video) {
+  const card = node("button", "", "video-card");
+  card.type = "button";
+  const thumb = node("div", "", "thumb");
+  if (video.status === "ready" && video.privacy === "public" && video.thumbnail_url) {
+    const image = document.createElement("img");
+    image.src = video.thumbnail_url;
+    image.alt = `Thumbnail for ${video.title}`;
+    image.loading = "lazy";
+    thumb.append(image);
+  } else thumb.append(node("span", "▶", "thumb-placeholder"));
+  thumb.append(node("span", video.status === "ready" ? duration(video.metadata?.duration) : video.status, "thumb-status"));
+  card.append(thumb, node("div", video.title, "video-title"), node("div", `${video.privacy === "private" ? "Private · " : ""}${video.status} · ID ${video.id.slice(0, 8)}`, "video-subtitle"));
+  card.addEventListener("click", () => openVideo(video.id));
+  return card;
+}
+
+/** Draw the current channel list after a fetch or search input change. @returns {void} */
+function renderVideos() {
+  const query = element("searchInput").value.trim().toLocaleLowerCase();
+  const visible = state.videos.filter(video => video.title.toLocaleLowerCase().includes(query) || video.id.includes(query));
+  element("videoGrid").replaceChildren(...visible.map(videoCard));
+  element("videoCount").textContent = `${visible.length} video${visible.length === 1 ? '' : 's'}`;
+  element("videoEmpty").hidden = visible.length > 0;
+  element("videoEmpty").textContent = state.channel ? (query ? "No matching videos." : "No visible videos in this channel.") : "Open a channel to see its videos.";
+}
+
+/** Fetch visible videos for the selected channel. @returns {Promise<void>} */
+async function refreshVideos() {
+  if (!state.channel) { state.videos = []; renderVideos(); return; }
+  const result = await api(`/api/channels/${state.channel.id}/videos`);
+  state.videos = result.data;
+  renderVideos();
+}
+
+/** Fetch live metadata for the selected channel and draw a simple list. @returns {Promise<void>} */
+async function refreshLives() {
+  const target = element("liveList");
+  if (!state.channel) { target.textContent = "No channel selected."; return; }
+  const result = await api(`/api/channels/${state.channel.id}/lives`);
+  target.replaceChildren();
+  if (!result.data.length) { target.textContent = "No live records in this channel."; return; }
+  for (const live of result.data) {
+    const item = node("div", "", "live-item");
+    item.append(node("strong", live.title), node("small", `ID ${live.id} · Channel ${live.channel_id}`));
+    target.append(item);
+  }
+}
+
+/** Release any private media Blob URL before changing the selected video. @returns {void} */
+function clearPrivateObject() {
+  if (state.privateObjectUrl) URL.revokeObjectURL(state.privateObjectUrl);
+  state.privateObjectUrl = null;
+  element("player").removeAttribute("src");
+  element("player").load();
+}
+
+/** Render playback, status, metadata, and owner actions for one video record. @param {object} video @returns {void} */
+function renderVideo(video) {
+  clearPrivateObject();
+  state.selected = video;
+  element("watchTitle").textContent = video.title;
+  element("watchMeta").textContent = `ID ${video.id} · ${video.status} · ${video.privacy}`;
+  const details = element("videoDetails");
+  details.replaceChildren();
+  const entries = [["Status", video.status], ["Visibility", video.privacy], ["Channel ID", video.channel_id], ["Duration", duration(video.metadata?.duration)], ["Dimensions", video.metadata?.width ? `${video.metadata.width} × ${video.metadata.height}` : "—"], ["Source codec", video.metadata?.video_codec || "—"]];
+  for (const [label, value] of entries) details.append(node("dt", label), node("dd", String(value)));
+  const ready = video.status === "ready";
+  const privateVideo = video.privacy === "private";
+  element("playerMessage").hidden = ready && !privateVideo;
+  element("playerMessage").textContent = ready ? "Private video. Use the button below to load the media." : `Video status: ${video.status}${video.error ? ` · ${video.error}` : ""}`;
+  element("player").hidden = !ready || privateVideo;
+  if (ready && !privateVideo) element("player").src = video.media_url;
+  element("privateLoadButton").hidden = !ready || !privateVideo;
+  element("privateHelp").hidden = !ready || !privateVideo;
+  const native = element("nativeWatchLink");
+  native.hidden = privateVideo;
+  native.href = `/videos/${video.id}`;
+  const ownerId = video.owner_id ?? (state.channel?.id === video.channel_id ? state.channel.owner_id : null);
+  element("videoOwnerTools").hidden = ownerId !== state.user?.id;
+  element("videoTitleEdit").value = video.title;
+  element("videoPrivacyEdit").value = video.privacy;
+}
+
+/** Read a video by its returned ID and open the watch panel. @param {string} id @returns {Promise<void>} */
+async function openVideo(id) {
+  try {
+    const video = await api(`/api/videos/${id}`);
+    renderVideo(video);
+    showView("watch");
+  } catch (error) { notice(`Unable to open video: ${error.message}`, true); }
+}
+
+/** Download a private video with the owner token into a temporary local Blob URL. @returns {Promise<void>} */
+async function loadPrivateVideo() {
+  if (!state.selected?.media_url || !state.token) return;
+  const button = element("privateLoadButton");
+  button.disabled = true;
+  button.textContent = "Loading…";
+  try {
+    const response = await fetch(state.selected.media_url, { headers: { Authorization: `Bearer ${state.token}` } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    clearPrivateObject();
+    state.privateObjectUrl = URL.createObjectURL(await response.blob());
+    element("player").src = state.privateObjectUrl;
+    element("player").hidden = false;
+    element("playerMessage").hidden = true;
+  } catch (error) { notice(`Unable to load: ${error.message}`, true); }
+  finally { button.disabled = false; button.textContent = "Load private video"; }
+}
+
+/** Submit a binary File with upload progress and return the accepted job. @param {number} channelId @param {string} title @param {File} file @returns {Promise<object>} */
+function uploadFile(channelId, title, file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/channels/${channelId}/upload?title=${encodeURIComponent(title)}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("Authorization", `Bearer ${state.token}`);
+    xhr.upload.onprogress = event => {
+      if (!event.lengthComputable) return;
+      const percent = Math.round(event.loaded / event.total * 100);
+      element("uploadProgress").style.width = `${percent}%`;
+      element("uploadProgressText").textContent = `Uploading · ${percent}%`;
+    };
+    xhr.onerror = () => reject(new Error("Network connection interrupted"));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch { reject(new Error("Server response is not JSON")); return; }
+      if (xhr.status !== 202) { reject(new Error(data.error || `HTTP ${xhr.status}`)); return; }
+      resolve(data);
+    };
+    xhr.send(file);
+  });
+}
+
+/** Change the login dialog between existing-account and registration modes. @param {string} mode @returns {void} */
+function authMode(mode) {
+  state.authMode = mode;
+  element("loginTab").classList.toggle("active", mode === "login");
+  element("registerTab").classList.toggle("active", mode === "register");
+  element("authSubmit").textContent = mode === "login" ? "Sign in" : "Register";
+  element("password").autocomplete = mode === "login" ? "current-password" : "new-password";
+}
+
+/** Handle registration or login from the account dialog. @param {SubmitEvent} event @returns {Promise<void>} */
+async function submitAuth(event) {
+  event.preventDefault();
+  const credentials = { username: element("username").value.trim(), password: element("password").value };
+  try {
+    if (state.authMode === "register") await api("/api/register", { method: "POST", body: JSON.stringify(credentials) });
+    const session = await api("/api/login", { method: "POST", body: JSON.stringify(credentials) });
+    state.token = session.access_token;
+    sessionStorage.setItem("peertube_local_token", state.token);
+    state.user = await api("/api/me");
+    renderAccount();
+    element("authDialog").close();
+    element("authForm").reset();
+    await refreshFollowing();
+    if (state.channel) await loadChannel(state.channel.id);
+    notice(`Signed in as ${state.user.username}`);
+  } catch (error) { notice(`Account action failed: ${error.message}`, true); }
+}
+
+/** Log out the current token and redraw privacy-sensitive views. @returns {Promise<void>} */
+async function logout() {
+  try { await api("/api/logout", { method: "POST", body: "{}" }); }
+  catch (error) { notice(`Sign-out request: ${error.message}`, true); }
+  state.token = "";
+  state.user = null;
+  state.following = [];
+  sessionStorage.removeItem("peertube_local_token");
+  clearPrivateObject();
+  renderAccount();
+  renderFollowing();
+  renderFollowButton();
+  if (state.channel) await loadChannel(state.channel.id);
+  showView("browse");
+}
+
+/** Wire the local test controls to the API and restore the saved channel. @returns {Promise<void>} */
+async function initialize() {
+  document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", async () => {
+    showView(button.dataset.view);
+    if (button.dataset.view === "following") {
+      try { await refreshFollowing(); } catch (error) { notice(error.message, true); }
+    }
+  }));
+  element("followButton").addEventListener("click", () => {
+    if (!state.channel) return;
+    const id = state.channel.id;
+    const follow = !state.following.some(item => item.id === id);
+    changeFollow(id, follow, element("followButton"));
+  });
+  element("searchInput").addEventListener("input", renderVideos);
+  element("refreshButton").addEventListener("click", async () => { try { await refreshHealth(); if (!state.channel) throw new Error("Select a channel first"); await loadChannel(state.channel.id); notice("Channel refreshed"); } catch (error) { notice(error.message, true); } });
+  element("openChannelButton").addEventListener("click", async () => { try { const id = Number(element("channelInput").value); if (!Number.isSafeInteger(id) || id < 1) throw new Error("Enter a valid channel ID"); await loadChannel(id); notice("Channel opened"); } catch (error) { notice(error.message, true); } });
+  element("videoLookupForm").addEventListener("submit", event => { event.preventDefault(); openVideo(element("videoIdInput").value.trim()); });
+  element("backButton").addEventListener("click", () => showView("browse"));
+  element("copyVideoId").addEventListener("click", async () => { if (state.selected) { await navigator.clipboard.writeText(state.selected.id); notice("Video ID copied"); } });
+  element("privateLoadButton").addEventListener("click", loadPrivateVideo);
+  element("authButton").addEventListener("click", () => { if (state.user) logout(); else element("authDialog").showModal(); });
+  element("closeAuth").addEventListener("click", () => element("authDialog").close());
+  element("loginTab").addEventListener("click", () => authMode("login"));
+  element("registerTab").addEventListener("click", () => authMode("register"));
+  element("authForm").addEventListener("submit", submitAuth);
+  element("createChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { const channel = await api("/api/channels", { method: "POST", body: JSON.stringify({ name: element("createChannelName").value.trim() }) }); await loadChannel(channel.id); element("createChannelForm").reset(); showView("channel"); notice("Channel created"); } catch (error) { notice(error.message, true); } });
+  element("renameChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { await api(`/api/channels/${state.channel.id}`, { method: "PATCH", body: JSON.stringify({ name: element("renameInput").value.trim() }) }); await loadChannel(state.channel.id); notice("Channel name updated"); } catch (error) { notice(error.message, true); } });
+  element("liveForm").addEventListener("submit", async event => { event.preventDefault(); try { if (!state.channel) throw new Error("Select a channel first"); await api(`/api/channels/${state.channel.id}/lives`, { method: "POST", body: JSON.stringify({ title: element("liveTitle").value.trim() }) }); element("liveForm").reset(); await refreshLives(); notice("Live record created"); } catch (error) { notice(error.message, true); } });
+  element("uploadForm").addEventListener("submit", async event => { event.preventDefault(); const file = element("uploadFile").files[0]; if (!file || !state.channel || !state.token) { notice("Sign in, select a channel and choose a file", true); return; } const button = element("uploadButton"); button.disabled = true; element("uploadProgressWrap").hidden = false; element("uploadProgress").style.width = "0%"; try { const job = await uploadFile(state.channel.id, element("uploadTitle").value.trim(), file); notice(`Upload accepted: ${job.id}`); element("uploadForm").reset(); await refreshVideos(); await openVideo(job.id); } catch (error) { notice(`Upload failed: ${error.message}`, true); } finally { button.disabled = false; } });
+  element("videoEditForm").addEventListener("submit", async event => { event.preventDefault(); try { const video = await api(`/api/videos/${state.selected.id}`, { method: "PUT", body: JSON.stringify({ title: element("videoTitleEdit").value.trim(), privacy: element("videoPrivacyEdit").value }) }); renderVideo(video); await refreshVideos(); notice("Video updated"); } catch (error) { notice(error.message, true); } });
+  element("deleteVideoButton").addEventListener("click", async () => { if (!state.selected || !confirm(`Delete “${state.selected.title}”? This cannot be undone in the interface.`)) return; try { await api(`/api/videos/${state.selected.id}`, { method: "DELETE" }); clearPrivateObject(); await refreshVideos(); showView("browse"); notice("Video deleted"); } catch (error) { notice(error.message, true); } });
+  await refreshHealth();
+  await restoreAccount();
+  await refreshFollowing();
+  const saved = Number(localStorage.getItem("peertube_local_channel"));
+  if (Number.isSafeInteger(saved) && saved > 0) { try { await loadChannel(saved); } catch { localStorage.removeItem("peertube_local_channel"); } }
+  renderChannel();
+  renderVideos();
+  state.refreshTimer = setInterval(async () => { if (!state.channel || document.hidden) return; try { if (!element("browseView").hidden) await refreshVideos(); if (state.selected && !["ready", "failed"].includes(state.selected.status)) { const video = await api(`/api/videos/${state.selected.id}`); if (video.status !== state.selected.status) renderVideo(video); } } catch { /* Manual refresh remains available. */ } }, 5000);
+}
+
+initialize().catch(error => notice(`Unable to initialize interface: ${error.message}`, true));

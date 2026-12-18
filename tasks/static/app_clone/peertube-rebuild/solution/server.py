@@ -95,6 +95,38 @@ def owned_channel(db: sqlite3.Connection, channel_id: int, token: str) -> None:
     if row['owner_id'] != user_id: raise Failure(403,'Owner required')
 
 
+def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, token: str) -> tuple[int, dict] | None:
+    """List or change the authenticated user's local channel subscriptions.
+
+    Follow and unfollow are idempotent and use the authenticated user as the
+    follower. Return None for unrelated routes. Subscription membership does
+    not modify channel ownership or video visibility.
+    """
+    if method == 'GET' and path == '/api/me/following':
+        user_id = authenticated(db, token)
+        rows = db.execute('''SELECT channels.id, channels.name, channels.owner_id, users.username AS owner_username
+            FROM subscriptions JOIN channels ON channels.id=subscriptions.channel_id
+            JOIN users ON users.id=channels.owner_id
+            WHERE subscriptions.user_id=? ORDER BY channels.id''', (user_id,)).fetchall()
+        return 200, {'data': [dict(row) for row in rows]}
+    match = re.fullmatch(r'/api/channels/([1-9][0-9]*)/follow', path)
+    if not match or method not in ('PUT', 'DELETE'):
+        return None
+    user_id = authenticated(db, token)
+    fields(body, set())
+    channel_id = int(match[1])
+    channel = db.execute('SELECT owner_id FROM channels WHERE id=?', (channel_id,)).fetchone()
+    if channel is None:
+        raise Failure(404, 'Channel not found')
+    if method == 'PUT':
+        if channel['owner_id'] == user_id:
+            raise Failure(400, 'Cannot follow your own channel')
+        db.execute('INSERT OR IGNORE INTO subscriptions(user_id, channel_id) VALUES(?,?)', (user_id, channel_id))
+        return 200, {'channel_id': channel_id, 'following': True}
+    db.execute('DELETE FROM subscriptions WHERE user_id=? AND channel_id=?', (user_id, channel_id))
+    return 204, {}
+
+
 def video_json(row: sqlite3.Row) -> dict:
     """Expose structured metadata and only publish media URLs for ready videos."""
     result = dict(row)
@@ -123,6 +155,18 @@ def watch_page(video: dict,ready: bool) -> str:
 
 def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, server: ThreadingHTTPServer) -> tuple | None:
     """Route channel listings, public pages, uploads, and owner-controlled media."""
+    subscription_result = subscriptions(db, method, path, body, token)
+    if subscription_result is not None:
+        return subscription_result
+    ui_files = {
+        '/': ('index.html', 'text/html; charset=utf-8'),
+        '/app': ('index.html', 'text/html; charset=utf-8'),
+        '/app/app.css': ('app.css', 'text/css; charset=utf-8'),
+        '/app/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    }
+    if method == 'GET' and path in ui_files:
+        filename, content_type = ui_files[path]
+        return 200, (content_type, (Path(__file__).parent / 'ui' / filename).read_bytes())
     watch = re.fullmatch(r'/videos/([a-f0-9]{32})',path)
     if watch and method=='GET':
         row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(watch[1],)).fetchone()
@@ -135,7 +179,11 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     if page and method=='GET':
         row = db.execute('SELECT * FROM channels WHERE id=?',(int(page[1]),)).fetchone()
         if not row: raise Failure(404,'Channel not found')
-        items = db.execute('SELECT title FROM videos WHERE channel_id=?',(row['id'],)).fetchall()
+        viewer = authenticated(db, token) if token else None
+        items = db.execute(
+            "SELECT title FROM videos WHERE channel_id=? AND (privacy='public' OR ?=?)",
+            (row['id'], viewer, row['owner_id']),
+        ).fetchall()
         markup = '<!doctype html><meta charset="utf-8"><h1>'+html.escape(row['name'])+'</h1><ul>'+''.join('<li>'+html.escape(v['title'])+'</li>' for v in items)+'</ul>'
         return 200, ('text/html; charset=utf-8',markup.encode())
     channel = re.fullmatch(r'/api/channels/([1-9][0-9]*)/(videos|lives)',path)
@@ -143,11 +191,12 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         cid, kind = int(channel[1]),channel[2]
         if method=='GET':
             if not db.execute('SELECT id FROM channels WHERE id=?',(cid,)).fetchone(): raise Failure(404,'Channel not found')
-            if kind=='lives':
-                return 200, {'data':[dict(r) for r in db.execute('SELECT * FROM lives WHERE channel_id=? ORDER BY id',(cid,)).fetchall()]}
+            if kind == 'lives':
+                rows = db.execute('SELECT * FROM lives WHERE channel_id=? ORDER BY id',(cid,)).fetchall()
+                return 200, {'data':[dict(row) for row in rows]}
             rows = db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.channel_id=? ORDER BY videos.id',(cid,)).fetchall()
             viewer=authenticated(db,token) if token else None
-            return 200, {'data':[video_json(r) for r in rows if kind!='videos' or r['privacy']=='public' or r['owner_id'] == viewer] if kind=='videos' else [dict(r) for r in rows]}
+            return 200, {'data':[video_json(row) for row in rows if row['privacy']=='public' or row['owner_id'] == viewer]}
         if method=='POST':
             owned_channel(db,cid,token)
             fields(body,{'title','data_base64'} if kind=='videos' else {'title'})
@@ -185,7 +234,8 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             fields(body,{'title','privacy'} if method=='PUT' else {'title'})
             if method=='PUT':
                 if body['privacy'] not in ('public','private'): raise Failure(400,'Invalid privacy')
-                db.execute('UPDATE videos SET privacy=? WHERE id=?',(body['privacy'],row['id']))
+                if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
+                db.execute('UPDATE videos SET title=?,privacy=? WHERE id=?',(body['title'],body['privacy'],row['id']))
                 row=db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone()
                 return 200,video_json(row)
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
@@ -242,7 +292,11 @@ class Handler(BaseHTTPRequestHandler):
                 while remaining:
                     chunk=source.read(min(1024*1024,remaining))
                     if not chunk:break
-                    self.wfile.write(chunk);remaining-=len(chunk)
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    remaining-=len(chunk)
             return
         self.send_response(status)
         self.send_header('Content-Type',content_type)
@@ -313,7 +367,8 @@ if __name__ == '__main__':
     with sqlite3.connect(args.db) as db:
         db.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires REAL NOT NULL);
-        CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY,name TEXT NOT NULL,owner_id INTEGER NOT NULL);''')
+        CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY,name TEXT NOT NULL,owner_id INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS subscriptions(user_id INTEGER NOT NULL REFERENCES users(id),channel_id INTEGER NOT NULL REFERENCES channels(id),PRIMARY KEY(user_id,channel_id));''')
     initialize(args.db)
     server = ThreadingHTTPServer(('127.0.0.1',args.port), Handler)
     server.db_path = args.db

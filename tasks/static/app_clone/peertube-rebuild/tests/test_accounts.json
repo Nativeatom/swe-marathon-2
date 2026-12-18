@@ -1,0 +1,10 @@
+{
+  "purpose": "Local development test accounts only",
+  "accounts": [
+    {"username": "Alice", "password": "AliceWatchVideo", "scenario": "Video uploader and channel owner"},
+    {"username": "bob", "password": "BobWatchVideo", "scenario": "Viewer and follower"},
+    {"username": "Josh", "password": "JoshWatchVideo", "scenario": "Independent test user"},
+    {"username": "Michael", "password": "MichaelWatchVideo", "scenario": "Independent test user"},
+    {"username": "Diana", "password": "DianaWatchVideo", "scenario": "Independent test user"}
+  ]
+}
