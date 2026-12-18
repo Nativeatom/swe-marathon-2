@@ -49,6 +49,7 @@ async function api(path, options = {}) {
 /** Select one workspace panel and update navigation. @param {string} name @returns {void} */
 function showView(name) {
   if (name !== "liveWatch" && state.liveId !== null) closeLive();
+  if (name !== "watch") element("player").pause();
   for (const view of ["browse", "watch", "channel", "upload", "lives", "following", "liveWatch"]) element(`${view}View`).hidden = view !== name;
   document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
   window.scrollTo({ top: 0, behavior: "smooth" });

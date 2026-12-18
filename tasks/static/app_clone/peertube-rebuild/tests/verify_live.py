@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
+import urllib.error
 
 import verify as auth
 
@@ -65,6 +67,17 @@ def run(source: Path) -> list[dict]:
                     time.sleep(.3)
                 auth.expect('active reports available media',manifest['status'],'active')
                 auth.expect('real media fragments',len(manifest['segments'])>0,True)
+                active_room=auth.request('GET',path)[1]
+                auth.expect('active live has no known end',active_room['ended_at'],None)
+                auth.expect('no total stream duration or full source URL',bool({'duration','total_duration','source_url'} & active_room.keys()),False)
+                auth.expect('rolling manifest only contains published segments',0<len(manifest['segments'])<=6,True)
+                latest=manifest['segments'][-1]
+                prefix=latest['url'].rsplit('/',1)[0]
+                auth.expect('future media unavailable',auth.request('GET',prefix+f'/seg-{latest["sequence"]+10000}.m4s')[0],404)
+                auth.expect('whole media unavailable',auth.request('GET',prefix+'/video.mp4')[0],404)
+                with urllib.request.urlopen(auth.base+latest['url'],timeout=10) as response:
+                    fragment=response.read()
+                auth.expect('finite playable fragment not entire file',b'moof' in fragment and b'mdat' in fragment and len(fragment)<16*1024*1024,True)
                 auth.expect('duplicate publisher denied',auth.request('POST',path+'/ingest/start',{},key)[0],409)
                 auth.expect('other stream stays offline',auth.request('GET',f'/api/lives/{other["id"]}')[1]['status'],'offline')
                 other_path=f'/api/lives/{other["id"]}'
