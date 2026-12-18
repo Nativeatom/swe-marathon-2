@@ -1,0 +1,118 @@
+"""Validate live resource management and real-time publishing using an original video."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import verify as auth
+
+
+def run(source: Path) -> list[dict]:
+    """Exercise live resource, publisher authorization, media and social operations.
+
+    Uses a disposable database and runs a finite real-time FFmpeg publisher.
+    The returned records describe HTTP assertions, not browser playback.
+    """
+    root=Path(__file__).resolve().parents[1]
+    auth.app=root/'solution/server.py'
+    auth.results=[]
+    assert source.is_file(),str(source)
+    with tempfile.TemporaryDirectory() as temp:
+        auth.database=Path(temp)/'state.sqlite3'
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0));auth.port=sock.getsockname()[1]
+        auth.base=f'http://127.0.0.1:{auth.port}'
+        with (Path(temp)/'server.log').open('w') as auth.log:
+            process=auth.start()
+            publisher=None
+            try:
+                tokens=[]
+                for name in ('Alice','bob','Josh'):
+                    credentials={'username':name,'password':'test-live-password'}
+                    assert auth.request('POST','/api/register',credentials)[0]==201
+                    tokens.append(auth.request('POST','/api/login',credentials)[1]['access_token'])
+                alice,bob,josh=tokens
+                cid=auth.request('POST','/api/channels',{'name':'Alice Live'},alice)[1]['id']
+                creation=f'/api/channels/{cid}/lives'
+                auth.expect('anonymous live creation denied',auth.request('POST',creation,{'title':'Live'})[0],401)
+                auth.expect('non-owner live creation denied',auth.request('POST',creation,{'title':'Live'},bob)[0],403)
+                status,room=auth.request('POST',creation,{'title':'Spring live'},alice)
+                auth.expect('live created',status,201)
+                live_id=room['id'];path=f'/api/lives/{live_id}'
+                auth.expect('created offline',room['status'],'offline')
+                auth.expect('public metadata no credential','ingest_key' in room or 'stream_key' in room,False)
+                auth.expect('anonymous credential denied',auth.request('GET',path+'/credentials')[0],401)
+                auth.expect('bob credential denied',auth.request('GET',path+'/credentials',token=bob)[0],403)
+                key=auth.request('GET',path+'/credentials',token=alice)[1]['stream_key']
+                other=auth.request('POST',creation,{'title':'Second'},alice)[1]
+                other_key=auth.request('GET',f'/api/lives/{other["id"]}/credentials',token=alice)[1]['stream_key']
+                auth.expect('independent stream credentials',key!=other_key,True)
+                auth.expect('wrong publisher key denied',auth.request('POST',path+'/ingest/start',{},other_key)[0],403)
+                auth.expect('offline has no media',auth.request('GET',path+'/manifest')[1]['segments'],[])
+                auth.expect('offline comments rejected',auth.request('POST',path+'/comments',{'text':'not active'},bob)[0],409)
+                env=os.environ.copy();env['PEERTUBE_STREAM_KEY']=key
+                publisher=subprocess.Popen([sys.executable,str(root/'solution/publish_live.py'),'--url',auth.base,'--live-id',str(live_id),'--input',str(source),'--seconds','20'],env=env,stdout=auth.log,stderr=auth.log)
+                deadline=time.monotonic()+18
+                while time.monotonic()<deadline:
+                    manifest=auth.request('GET',path+'/manifest')[1]
+                    if manifest['status']=='active': break
+                    if publisher.poll() is not None: raise AssertionError('Publisher exited before active')
+                    time.sleep(.3)
+                auth.expect('active reports available media',manifest['status'],'active')
+                auth.expect('real media fragments',len(manifest['segments'])>0,True)
+                auth.expect('duplicate publisher denied',auth.request('POST',path+'/ingest/start',{},key)[0],409)
+                auth.expect('other stream stays offline',auth.request('GET',f'/api/lives/{other["id"]}')[1]['status'],'offline')
+                other_path=f'/api/lives/{other["id"]}'
+                other_session=auth.request('POST',other_path+'/ingest/start',{},other_key)[1]['session_id']
+                auth.expect('reservation alone is not active',auth.request('GET',other_path)[1]['status'],'starting')
+                auth.expect('incorrect session cannot finish',auth.request('POST',other_path+'/ingest/'+'0'*32+'/finish',{'success':True},other_key)[0],409)
+                auth.expect('finish without playable media fails',auth.request('POST',other_path+'/ingest/'+other_session+'/finish',{'success':True},other_key)[1]['status'],'failed')
+                edge=manifest['live_edge']
+                auth.expect('unauthenticated comment denied',auth.request('POST',path+'/comments',{'text':'hello'})[0],401)
+                auth.expect('comment accepted',auth.request('POST',path+'/comments',{'text':'Great live!'},bob)[0],201)
+                auth.expect('bob upvote accepted',auth.request('PUT',path+'/upvote',{},bob)[1]['upvotes'],1)
+                auth.expect('duplicate vote idempotent',auth.request('PUT',path+'/upvote',{},bob)[1]['upvotes'],1)
+                auth.expect('Josh separate upvote',auth.request('PUT',path+'/upvote',{},josh)[1]['upvotes'],2)
+                interactions=auth.request('GET',path+'/interactions',token=josh)[1]
+                auth.expect('comment attribution',interactions['comments'][0]['username'],'bob')
+                auth.expect('comment text persists',interactions['comments'][0]['body'],'Great live!')
+                auth.expect('bob logout',auth.request('POST','/api/logout',{},bob)[0],204)
+                deadline=time.monotonic()+10
+                while time.monotonic()<deadline:
+                    later=auth.request('GET',path+'/manifest')[1]
+                    if later['live_edge'] is not None and later['live_edge']>=edge+4: break
+                    time.sleep(.3)
+                auth.expect('live edge progresses while logged out',later['live_edge']>=edge+4,True)
+                bob=auth.request('POST','/api/login',{'username':'bob','password':'test-live-password'})[1]['access_token']
+                auth.expect('upvote persists across logout',auth.request('GET',path+'/interactions',token=bob)[1]['upvoted'],True)
+                auth.expect('unvote',auth.request('DELETE',path+'/upvote',token=bob)[1]['upvotes'],1)
+                publisher.wait(timeout=30)
+                auth.expect('publisher succeeded',publisher.returncode,0)
+                auth.expect('live completed',auth.request('GET',path)[1]['status'],'completed')
+                auth.expect('completed stream cannot start again',auth.request('POST',path+'/ingest/start',{},key)[0],409)
+                auth.expect('completed stream does not expose stale media',auth.request('GET',path+'/manifest')[1]['segments'],[])
+                process.terminate();process.wait(timeout=5);process=auth.start()
+                auth.expect('completed metadata persists',auth.request('GET',path)[1]['status'],'completed')
+                auth.expect('comments and vote count persist',auth.request('GET',path+'/interactions',token=josh)[1]['upvotes'],1)
+            except Exception:
+                auth.log.flush();print((Path(temp)/'server.log').read_text()[-5000:])
+                raise
+            finally:
+                if publisher and publisher.poll() is None: publisher.terminate();publisher.wait(timeout=10)
+                process.terminate();process.wait(timeout=5)
+    return auth.results
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source',type=Path,default=Path.home()/'test-videos/spring.webm')
+    arguments=parser.parse_args()
+    result=run(arguments.source.resolve())
+    path=Path(__file__).resolve().parents[1]/'experiment/live-results.json'
+    path.write_text(json.dumps(result,indent=2))
+    print(f'{len(result)} live assertions passed')

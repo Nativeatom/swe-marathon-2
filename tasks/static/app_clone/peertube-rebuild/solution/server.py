@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from media import initialize, process_video
+import live
 import json
 import re
 import secrets
@@ -164,9 +165,16 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         '/app/app.css': ('app.css', 'text/css; charset=utf-8'),
         '/app/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     }
+    if method == 'GET' and re.fullmatch(r'/live/[1-9][0-9]*', path):
+        live.resource(db, int(path.rsplit('/', 1)[1]))
+        return 200, ('text/html; charset=utf-8', (Path(__file__).parent / 'ui' / 'index.html').read_bytes())
+    ui_files['/app/live.js'] = ('live.js', 'text/javascript; charset=utf-8')
     if method == 'GET' and path in ui_files:
         filename, content_type = ui_files[path]
         return 200, (content_type, (Path(__file__).parent / 'ui' / filename).read_bytes())
+    live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated)
+    if live_result is not None:
+        return live_result
     watch = re.fullmatch(r'/videos/([a-f0-9]{32})',path)
     if watch and method=='GET':
         row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(watch[1],)).fetchone()
@@ -192,8 +200,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         if method=='GET':
             if not db.execute('SELECT id FROM channels WHERE id=?',(cid,)).fetchone(): raise Failure(404,'Channel not found')
             if kind == 'lives':
-                rows = db.execute('SELECT * FROM lives WHERE channel_id=? ORDER BY id',(cid,)).fetchall()
-                return 200, {'data':[dict(row) for row in rows]}
+                return 200, {'data':live.listing(db,cid)}
             rows = db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.channel_id=? ORDER BY videos.id',(cid,)).fetchall()
             viewer=authenticated(db,token) if token else None
             return 200, {'data':[video_json(row) for row in rows if row['privacy']=='public' or row['owner_id'] == viewer]}
@@ -202,8 +209,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             fields(body,{'title','data_base64'} if kind=='videos' else {'title'})
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
             if kind=='lives':
-                cursor=db.execute('INSERT INTO lives(channel_id,title) VALUES(?,?)',(cid,body['title']))
-                return 201, {'id':cursor.lastrowid,'channel_id':cid,'title':body['title']}
+                return 201,live.create(db,cid,body['title'])
             try: raw=base64.b64decode(body['data_base64'],validate=True)
             except (ValueError,binascii.Error): raise Failure(400,'Invalid base64')
             if not raw: raise Failure(400,'Empty upload')
@@ -249,21 +255,54 @@ class Handler(BaseHTTPRequestHandler):
     def handle_request(self) -> None:
         """Parse input, commit successful operations, and render a JSON response."""
         try:
-            if self.command == 'POST' and urlsplit(self.path).path.endswith('/upload'):
-                self.stream_upload()
-                return
-            length = int(self.headers.get('Content-Length','0'))
-            if not 0 <= length <= 32*1024*1024: raise Failure(400,'Invalid body length')
-            body = json.loads(self.rfile.read(length)) if length else {}
-            if not isinstance(body,dict): raise Failure(400,'Expected JSON object')
-            auth = self.headers.get('Authorization','')
-            token = auth[7:] if auth.startswith('Bearer ') else ''
-            with sqlite3.connect(self.server.db_path, timeout=20) as db:
-                db.row_factory = sqlite3.Row
-                extra = extended(db,self.command,self.path,body,token,self.server)
-                status, result = extra if extra is not None else dispatch(db,self.command,self.path,body,token)
+            ingest_match = re.fullmatch(r'/api/lives/([1-9][0-9]*)/ingest/([a-f0-9]{32})/(init\.mp4|seg-[0-9]+\.m4s)', self.path)
+            if self.command == 'PUT' and ingest_match:
+                status, result = self.ingest_live(ingest_match)
+            else:
+                status, result = self.handle_json()
         except (ValueError, UnicodeError): status,result = 400, {'error':'Malformed JSON or length'}
-        except Failure as exc: status,result = exc.status, {'error':exc.message}
+        except (Failure, live.LiveError) as exc: status,result = exc.status, {'error':exc.message}
+        if result is None:
+            return
+        self.send_result(status, result)
+
+    def handle_json(self) -> tuple:
+        """Route JSON requests and the existing large binary upload adapter."""
+        if self.command == 'POST' and urlsplit(self.path).path.endswith('/upload'):
+            self.stream_upload()
+            return 202, None
+        length = int(self.headers.get('Content-Length','0'))
+        if not 0 <= length <= 32*1024*1024: raise Failure(400,'Invalid body length')
+        body = json.loads(self.rfile.read(length)) if length else {}
+        if not isinstance(body,dict): raise Failure(400,'Expected JSON object')
+        auth = self.headers.get('Authorization','')
+        token = auth[7:] if auth.startswith('Bearer ') else ''
+        with sqlite3.connect(self.server.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            extra = extended(db,self.command,self.path,body,token,self.server)
+            return extra if extra is not None else dispatch(db,self.command,self.path,body,token)
+
+    def ingest_live(self, match: re.Match) -> tuple:
+        """Accept one bounded fragment after checking the publisher key and session."""
+        auth = self.headers.get('Authorization','')
+        key = auth[7:] if auth.startswith('Bearer ') else ''
+        live_id = int(match[1])
+        with sqlite3.connect(self.server.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            live.publisher_session(live.resource(db,live_id),key,match[2])
+        length = int(self.headers.get('Content-Length','0'))
+        if not 0 < length <= live.MAX_SEGMENT or self.headers.get('Transfer-Encoding'):
+            raise Failure(400,'Expected bounded MP4 fragment with Content-Length')
+        self.connection.settimeout(15)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise Failure(400,'Incomplete media segment')
+        with sqlite3.connect(self.server.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            return live.ingest(db,self.server.media_root/'live',live_id,match[2],match[3],key,data)
+
+    def send_result(self, status: int, result: dict | tuple) -> None:
+        """Render an API response or stream a media asset with a single range."""
         content_type = 'application/json'
         if isinstance(result, tuple):
             content_type, data = result
@@ -370,6 +409,7 @@ if __name__ == '__main__':
         CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY,name TEXT NOT NULL,owner_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS subscriptions(user_id INTEGER NOT NULL REFERENCES users(id),channel_id INTEGER NOT NULL REFERENCES channels(id),PRIMARY KEY(user_id,channel_id));''')
     initialize(args.db)
+    live.initialize(args.db)
     server = ThreadingHTTPServer(('127.0.0.1',args.port), Handler)
     server.db_path = args.db
     server.media_root = Path(args.db).resolve().with_suffix('.media')

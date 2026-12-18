@@ -1,0 +1,243 @@
+"""Local live resources, authenticated fragmented-MP4 ingest and viewer interactions."""
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+
+class LiveError(Exception):
+    """HTTP error with a public response message."""
+    def __init__(self, status: int, message: str) -> None:
+        self.status, self.message = status, message
+
+
+TIMEOUT = 20  # seconds without publisher progress before marking a stream failed
+WINDOW = 6    # complete segments available to a viewer
+MAX_SEGMENT = 16 * 1024 * 1024
+
+
+def initialize(db_path: str) -> None:
+    """Migrate existing live records and invalidate publishers interrupted by restart."""
+    with sqlite3.connect(db_path) as db:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(lives)')}
+        for name, declaration in {
+            'status': "TEXT NOT NULL DEFAULT 'offline'", 'ingest_key': 'TEXT',
+            'session_id': 'TEXT', 'created_at': 'REAL', 'started_at': 'REAL',
+            'last_activity': 'REAL', 'ended_at': 'REAL', 'error': 'TEXT',
+        }.items():
+            if name not in columns:
+                db.execute(f'ALTER TABLE lives ADD COLUMN {name} {declaration}')
+        for (live_id,) in db.execute('SELECT id FROM lives WHERE ingest_key IS NULL').fetchall():
+            db.execute('UPDATE lives SET ingest_key=?,created_at=? WHERE id=?', (secrets.token_urlsafe(32), time.time(), live_id))
+        db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher interrupted by restart' WHERE status IN ('starting','active')", (time.time(),))
+        db.executescript('''CREATE TABLE IF NOT EXISTS live_segments(
+            live_id INTEGER NOT NULL, sequence INTEGER NOT NULL, start REAL NOT NULL,
+            duration REAL NOT NULL, PRIMARY KEY(live_id,sequence));
+        CREATE TABLE IF NOT EXISTS live_comments(id INTEGER PRIMARY KEY,live_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,body TEXT NOT NULL,created_at REAL NOT NULL,stream_time REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_votes(live_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
+            PRIMARY KEY(live_id,user_id));''')
+
+
+def expire(db: sqlite3.Connection) -> None:
+    """Mark interrupted or stalled publishers failed before reporting state."""
+    now = time.time()
+    db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher stopped sending media' WHERE status IN ('starting','active') AND last_activity<?", (now, now-TIMEOUT))
+
+
+def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
+    """Retrieve one live resource; expire stale active sessions first."""
+    expire(db)
+    row = db.execute('SELECT lives.*,channels.owner_id FROM lives JOIN channels ON channels.id=lives.channel_id WHERE lives.id=?', (live_id,)).fetchone()
+    if row is None:
+        raise LiveError(404, 'Live stream not found')
+    return row
+
+
+def public(row: sqlite3.Row) -> dict:
+    """Expose metadata without publisher credentials or session secrets."""
+    result = {name: row[name] for name in ('id','channel_id','title','owner_id','status','created_at','started_at','ended_at','error')}
+    result['watch_url'] = f'/live/{row["id"]}'
+    return result
+
+
+def create(db: sqlite3.Connection, channel_id: int, title: str) -> dict:
+    """Create an offline room with an independent random ingestion credential."""
+    cursor = db.execute('INSERT INTO lives(channel_id,title,ingest_key,created_at) VALUES(?,?,?,?)', (channel_id,title,secrets.token_urlsafe(32),time.time()))
+    return public(resource(db,cursor.lastrowid))
+
+
+def listing(db: sqlite3.Connection, channel_id: int) -> list[dict]:
+    """Return public metadata for one channel, including current lifecycle status."""
+    expire(db)
+    rows = db.execute('SELECT lives.*,channels.owner_id FROM lives JOIN channels ON channels.id=lives.channel_id WHERE channel_id=? ORDER BY lives.id',(channel_id,)).fetchall()
+    return [public(row) for row in rows]
+
+
+def authorize_publisher(row: sqlite3.Row, key: str) -> None:
+    """Verify the stream-specific ingestion key independently of account tokens."""
+    if not key or not hmac.compare_digest(key, row['ingest_key']):
+        raise LiveError(403, 'Invalid stream key')
+
+
+def start(db: sqlite3.Connection, row: sqlite3.Row, key: str) -> tuple[int,dict]:
+    """Reserve an offline room for exactly one publisher; it is not yet active."""
+    authorize_publisher(row,key)
+    if row['status'] != 'offline':
+        raise LiveError(409, 'Stream already started or ended')
+    session = secrets.token_hex(16)
+    cursor=db.execute("UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL WHERE id=? AND status='offline'", (session,time.time(),row['id']))
+    if cursor.rowcount != 1:
+        raise LiveError(409, 'Stream already started or ended')
+    return 201, {'session_id':session,'status':'starting'}
+
+
+def publisher_session(row: sqlite3.Row, key: str, session: str) -> None:
+    """Require the reserved session and a valid key for every publication mutation."""
+    authorize_publisher(row,key)
+    if row['session_id'] != session or row['status'] not in ('starting','active'):
+        raise LiveError(409,'Invalid or ended publisher session')
+
+
+def codec_string(init: bytes) -> str:
+    """Read the AVC configuration record to form the MediaSource codec string."""
+    position = init.find(b'avcC')
+    if position < 0 or position+8 > len(init) or b'ftyp' not in init or b'moov' not in init:
+        raise LiveError(400,'Invalid H.264 initialization segment')
+    codecs = 'avc1.'+init[position+5:position+8].hex()
+    if b'mp4a' in init:
+        codecs += ', mp4a.40.2'
+    return codecs
+
+
+def probe_segment(init: bytes, fragment: bytes) -> tuple[float,float]:
+    """Verify a fragment contains actual video packets and derive its time interval."""
+    if b'moof' not in fragment[:512] or b'mdat' not in fragment:
+        raise LiveError(400,'Invalid fragmented MP4 media segment')
+    try:
+        result=subprocess.run(['ffprobe','-v','error','-f','mov','-select_streams','v:0','-show_packets','-show_entries','packet=pts_time,duration_time','-of','json','pipe:0'],input=init+fragment,capture_output=True,check=True,timeout=8)
+        packets=json.loads(result.stdout)['packets']
+        times=[(float(p['pts_time']),float(p.get('duration_time',0))) for p in packets]
+        beginning=min(t for t,_ in times)
+        ending=max(t+d for t,d in times)
+        if ending <= beginning or ending-beginning > 15:
+            raise ValueError('Invalid fragment duration')
+        return beginning,ending-beginning
+    except (subprocess.SubprocessError,ValueError,KeyError,TypeError) as exc:
+        raise LiveError(400,'Unplayable media segment') from exc
+
+
+def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name: str, key: str, data: bytes) -> tuple[int,dict]:
+    """Accept an init segment or the next valid media segment for a reserved room."""
+    row=resource(db,live_id)
+    publisher_session(row,key,session)
+    directory=root/str(live_id)/session
+    directory.mkdir(parents=True,exist_ok=True)
+    init=directory/'init.mp4'
+    if name=='init.mp4':
+        if row['status']!='starting' or init.exists():
+            raise LiveError(409,'Initialization segment already accepted')
+        codec_string(data)
+        init.write_bytes(data)
+        db.execute('UPDATE lives SET last_activity=? WHERE id=?',(time.time(),live_id))
+        return 201,{'status':'starting'}
+    sequence=int(name.removeprefix('seg-').removesuffix('.m4s'))
+    previous=db.execute('SELECT sequence,start,duration FROM live_segments WHERE live_id=? ORDER BY sequence DESC LIMIT 1',(live_id,)).fetchone()
+    if not init.exists() or sequence != (previous['sequence']+1 if previous else 0):
+        raise LiveError(409,'Expected initialization and the next segment in order')
+    start_time,duration=probe_segment(init.read_bytes(),data)
+    if previous and start_time < previous['start']+previous['duration']-0.15:
+        raise LiveError(400,'Non-monotonic media timestamps')
+    target=directory/name
+    target.write_bytes(data)
+    db.execute('INSERT INTO live_segments VALUES(?,?,?,?)',(live_id,sequence,start_time,duration))
+    now=time.time()
+    db.execute("UPDATE lives SET status='active',started_at=COALESCE(started_at,?),last_activity=? WHERE id=?",(now,now,live_id))
+    # Keep only a short playback window and another window for in-flight requests.
+    for old in db.execute('SELECT sequence FROM live_segments WHERE live_id=? AND sequence<?',(live_id,sequence-WINDOW*2)).fetchall():
+        (directory/f'seg-{old[0]}.m4s').unlink(missing_ok=True)
+    db.execute('DELETE FROM live_segments WHERE live_id=? AND sequence<?',(live_id,sequence-WINDOW*2))
+    return 201,{'status':'active','sequence':sequence}
+
+
+def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
+    """Return a rolling, public playback window with absolute stream timestamps."""
+    result={'status':row['status'],'segments':[],'live_edge':None,'codec':None,'init_url':None}
+    if row['status']!='active':
+        return result
+    directory=root/str(row['id'])/row['session_id']
+    init=directory/'init.mp4'
+    if not init.is_file():
+        raise LiveError(503,'Live media unavailable')
+    prefix=f'/api/lives/{row["id"]}/media/{row["session_id"]}'
+    segments=db.execute('SELECT sequence,start,duration FROM live_segments WHERE live_id=? ORDER BY sequence DESC LIMIT ?',(row['id'],WINDOW)).fetchall()[::-1]
+    result['codec']=codec_string(init.read_bytes())
+    result['init_url']=prefix+'/init.mp4'
+    result['segments']=[dict(s)|{'url':prefix+f'/seg-{s["sequence"]}.m4s'} for s in segments]
+    if segments:
+        result['live_edge']=segments[-1]['start']+segments[-1]['duration']
+    return result
+
+
+def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated) -> tuple | None:
+    """Dispatch live metadata, lifecycle, media, and comment/vote endpoints."""
+    match=re.fullmatch(r'/api/lives/([1-9][0-9]*)(?:/(.*))?',path)
+    if not match:
+        return None
+    live_id=int(match[1]); action=match[2] or ''
+    row=resource(db,live_id)
+    if method=='GET' and action=='':
+        return 200,public(row)
+    if method=='GET' and action=='credentials':
+        if authenticated(db,token)!=row['owner_id']:
+            raise LiveError(403,'Owner required')
+        return 200,{'stream_key':row['ingest_key'],'start_url':f'/api/lives/{live_id}/ingest/start'}
+    if method=='POST' and action=='ingest/start':
+        if body: raise LiveError(400,'Expected empty body')
+        return start(db,row,token)
+    finish=re.fullmatch(r'ingest/([a-f0-9]{32})/finish',action)
+    if method=='POST' and finish:
+        publisher_session(row,token,finish[1])
+        if set(body)!={'success'} or not isinstance(body['success'],bool):
+            raise LiveError(400,'Expected a success boolean')
+        status='completed' if body['success'] and row['status']=='active' else 'failed'
+        db.execute('UPDATE lives SET status=?,ended_at=?,error=? WHERE id=?',(status,time.time(),None if status=='completed' else 'Publisher failed',live_id))
+        return 200,{'status':status}
+    if method=='GET' and action=='manifest':
+        return 200,manifest(db,root,row)
+    segment=re.fullmatch(r'media/([a-f0-9]{32})/(init\.mp4|seg-([0-9]+)\.m4s)',action)
+    if method=='GET' and segment:
+        if row['status']!='active' or row['session_id']!=segment[1]:
+            raise LiveError(404,'Live media unavailable')
+        if segment[3] is not None and not db.execute('SELECT 1 FROM live_segments WHERE live_id=? AND sequence=?',(live_id,int(segment[3]))).fetchone():
+            raise LiveError(404,'Live media unavailable')
+        target=root/str(live_id)/segment[1]/segment[2]
+        if not target.is_file(): raise LiveError(404,'Live media unavailable')
+        return 200,('video/mp4',target)
+    if method=='GET' and action=='interactions':
+        viewer=authenticated(db,token) if token else None
+        comments=db.execute('SELECT live_comments.id,users.username,body,created_at,stream_time FROM live_comments JOIN users ON users.id=live_comments.user_id WHERE live_id=? ORDER BY live_comments.id',(live_id,)).fetchall()
+        count=db.execute('SELECT COUNT(*) FROM live_votes WHERE live_id=?',(live_id,)).fetchone()[0]
+        voted=bool(viewer and db.execute('SELECT 1 FROM live_votes WHERE live_id=? AND user_id=?',(live_id,viewer)).fetchone())
+        return 200,{'comments':[dict(c) for c in comments],'upvotes':count,'upvoted':voted}
+    if action=='comments' and method=='POST':
+        viewer=authenticated(db,token)
+        if set(body)!={'text'} or not isinstance(body['text'],str) or not 1<=len(body['text'].strip())<=1000:
+            raise LiveError(400,'Comment must contain 1–1000 characters')
+        edge=manifest(db,root,row)['live_edge']
+        if edge is None: raise LiveError(409,'Live stream is not active')
+        cursor=db.execute('INSERT INTO live_comments(live_id,user_id,body,created_at,stream_time) VALUES(?,?,?,?,?)',(live_id,viewer,body['text'].strip(),time.time(),edge))
+        return 201,{'id':cursor.lastrowid}
+    if action=='upvote' and method in ('PUT','DELETE'):
+        viewer=authenticated(db,token)
+        if body: raise LiveError(400,'Expected empty body')
+        if method=='PUT':
+            if row['status']!='active': raise LiveError(409,'Live stream is not active')
+            db.execute('INSERT OR IGNORE INTO live_votes VALUES(?,?)',(live_id,viewer))
+        else: db.execute('DELETE FROM live_votes WHERE live_id=? AND user_id=?',(live_id,viewer))
+        return 200,{'upvotes':db.execute('SELECT COUNT(*) FROM live_votes WHERE live_id=?',(live_id,)).fetchone()[0],'upvoted':method=='PUT'}
+    raise LiveError(404,'Not found')

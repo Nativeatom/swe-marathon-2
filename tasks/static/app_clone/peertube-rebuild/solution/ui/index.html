@@ -6,6 +6,7 @@
   <title>PeerTube Local</title>
   <link rel="stylesheet" href="/app/app.css">
   <script src="/app/app.js" defer></script>
+  <script src="/app/live.js" defer></script>
 </head>
 <body>
   <div class="layout">
@@ -66,7 +67,20 @@
         </section>
 
         <section id="livesView" class="view" hidden>
-          <div class="eyebrow">Creator space</div><h1>Live resources</h1><p class="muted">Create and inspect live resource records. Live ingestion is not yet implemented.</p><div class="two-col"><div class="card"><h2>Live resources in this channel</h2><div id="liveList" class="list-empty">No channel selected.</div></div><div class="card"><h2>Create live record</h2><form id="liveForm"><label for="liveTitle">Title</label><input id="liveTitle" maxlength="200" required><button class="button dark">Create record</button></form></div></div>
+          <div class="eyebrow">Live</div><h1>Live streams</h1><p class="muted">Watch live streams in the selected channel or create a stream in your own channel.</p><div class="two-col"><div class="card"><h2>Live streams in this channel</h2><div id="liveList" class="list-empty">No channel selected.</div></div><div id="liveCreateCard" class="card" hidden><h2>Create live stream</h2><form id="liveForm"><label for="liveTitle">Title</label><input id="liveTitle" maxlength="200" required><button class="button dark">Create stream</button></form></div></div>
+        </section>
+        <section id="liveWatchView" class="view" hidden>
+          <button id="liveBackButton" class="text-button">← Back to live streams</button>
+          <div class="watch-layout">
+            <div>
+              <div class="player-shell"><video id="livePlayer" controls autoplay muted playsinline></video><div id="livePlayerMessage" class="player-message">Waiting for the publisher…</div></div>
+              <div class="live-heading"><h1 id="liveWatchTitle" class="watch-title">Live stream</h1><span id="liveStatus" class="live-status">offline</span></div>
+              <p id="liveClock" class="watch-meta">Waiting for live media</p>
+              <div class="watch-actions"><button id="goLiveButton" class="button primary">Go to live</button><button id="liveVoteButton" class="button subtle">↑ Upvote · 0</button></div>
+              <div id="livePublisherTools" class="card live-publisher" hidden><h3>Publisher details</h3><label for="liveStreamKey">Stream key (keep private)</label><input id="liveStreamKey" readonly type="password"><button id="revealLiveKey" class="button subtle">Show key</button><p class="helper" id="livePublishCommand"></p></div>
+            </div>
+            <aside class="watch-side card live-comments"><h2>Comments</h2><div id="liveComments"></div><form id="liveCommentForm"><label for="liveCommentText">Leave a comment</label><textarea id="liveCommentText" maxlength="1000" rows="3" required></textarea><button class="button primary full">Post comment</button></form><p id="liveSignInHint" class="helper" hidden>Sign in to comment or upvote.</p></aside>
+          </div>
         </section>
       </main>
     </div>

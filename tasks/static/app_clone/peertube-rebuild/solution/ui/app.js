@@ -7,6 +7,7 @@ const state = {
   channel: null,
   videos: [],
   following: [],
+  liveId: null,
   selected: null,
   privateObjectUrl: null,
   authMode: "login",
@@ -47,7 +48,8 @@ async function api(path, options = {}) {
 
 /** Select one workspace panel and update navigation. @param {string} name @returns {void} */
 function showView(name) {
-  for (const view of ["browse", "watch", "channel", "upload", "lives", "following"]) element(`${view}View`).hidden = view !== name;
+  if (name !== "liveWatch" && state.liveId !== null) closeLive();
+  for (const view of ["browse", "watch", "channel", "upload", "lives", "following", "liveWatch"]) element(`${view}View`).hidden = view !== name;
   document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -101,6 +103,7 @@ function renderChannel() {
   element("videoHeading").textContent = channel ? `Videos from ${channel.name}` : "Channel videos";
   element("renameInput").value = channel?.name || "";
   element("renameChannelForm").hidden = !channel || channel.owner_id !== state.user?.id;
+  element("liveCreateCard").hidden = !channel || channel.owner_id !== state.user?.id;
   const link = element("publicChannelLink");
   link.hidden = !channel;
   if (channel) link.href = `/channels/${channel.id}`;
@@ -220,7 +223,10 @@ async function refreshLives() {
   if (!result.data.length) { target.textContent = "No live records in this channel."; return; }
   for (const live of result.data) {
     const item = node("div", "", "live-item");
-    item.append(node("strong", live.title), node("small", `ID ${live.id} · Channel ${live.channel_id}`));
+    item.append(node("strong", live.title), node("small", `ID ${live.id} · ${live.status}`));
+    const watch = node("button", "Open live stream", "button subtle");
+    watch.addEventListener("click", () => openLive(live.id));
+    item.append(watch);
     target.append(item);
   }
 }
@@ -335,6 +341,7 @@ async function submitAuth(event) {
     element("authForm").reset();
     await refreshFollowing();
     if (state.channel) await loadChannel(state.channel.id);
+    if (state.liveId !== null) await restartLive();
     notice(`Signed in as ${state.user.username}`);
   } catch (error) { notice(`Account action failed: ${error.message}`, true); }
 }
@@ -352,7 +359,8 @@ async function logout() {
   renderFollowing();
   renderFollowButton();
   if (state.channel) await loadChannel(state.channel.id);
-  showView("browse");
+  if (state.liveId !== null) await restartLive();
+  else showView("browse");
 }
 
 /** Wire the local test controls to the API and restore the saved channel. @returns {Promise<void>} */
@@ -361,6 +369,8 @@ async function initialize() {
     showView(button.dataset.view);
     if (button.dataset.view === "following") {
       try { await refreshFollowing(); } catch (error) { notice(error.message, true); }
+    } else if (button.dataset.view === "lives") {
+      try { await refreshLives(); } catch (error) { notice(error.message, true); }
     }
   }));
   element("followButton").addEventListener("click", () => {
@@ -383,7 +393,7 @@ async function initialize() {
   element("authForm").addEventListener("submit", submitAuth);
   element("createChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { const channel = await api("/api/channels", { method: "POST", body: JSON.stringify({ name: element("createChannelName").value.trim() }) }); await loadChannel(channel.id); element("createChannelForm").reset(); showView("channel"); notice("Channel created"); } catch (error) { notice(error.message, true); } });
   element("renameChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { await api(`/api/channels/${state.channel.id}`, { method: "PATCH", body: JSON.stringify({ name: element("renameInput").value.trim() }) }); await loadChannel(state.channel.id); notice("Channel name updated"); } catch (error) { notice(error.message, true); } });
-  element("liveForm").addEventListener("submit", async event => { event.preventDefault(); try { if (!state.channel) throw new Error("Select a channel first"); await api(`/api/channels/${state.channel.id}/lives`, { method: "POST", body: JSON.stringify({ title: element("liveTitle").value.trim() }) }); element("liveForm").reset(); await refreshLives(); notice("Live record created"); } catch (error) { notice(error.message, true); } });
+  element("liveForm").addEventListener("submit", async event => { event.preventDefault(); try { if (!state.channel) throw new Error("Select a channel first"); const live = await api(`/api/channels/${state.channel.id}/lives`, { method: "POST", body: JSON.stringify({ title: element("liveTitle").value.trim() }) }); element("liveForm").reset(); await refreshLives(); await openLive(live.id); notice("Live stream created"); } catch (error) { notice(error.message, true); } });
   element("uploadForm").addEventListener("submit", async event => { event.preventDefault(); const file = element("uploadFile").files[0]; if (!file || !state.channel || !state.token) { notice("Sign in, select a channel and choose a file", true); return; } const button = element("uploadButton"); button.disabled = true; element("uploadProgressWrap").hidden = false; element("uploadProgress").style.width = "0%"; try { const job = await uploadFile(state.channel.id, element("uploadTitle").value.trim(), file); notice(`Upload accepted: ${job.id}`); element("uploadForm").reset(); await refreshVideos(); await openVideo(job.id); } catch (error) { notice(`Upload failed: ${error.message}`, true); } finally { button.disabled = false; } });
   element("videoEditForm").addEventListener("submit", async event => { event.preventDefault(); try { const video = await api(`/api/videos/${state.selected.id}`, { method: "PUT", body: JSON.stringify({ title: element("videoTitleEdit").value.trim(), privacy: element("videoPrivacyEdit").value }) }); renderVideo(video); await refreshVideos(); notice("Video updated"); } catch (error) { notice(error.message, true); } });
   element("deleteVideoButton").addEventListener("click", async () => { if (!state.selected || !confirm(`Delete “${state.selected.title}”? This cannot be undone in the interface.`)) return; try { await api(`/api/videos/${state.selected.id}`, { method: "DELETE" }); clearPrivateObject(); await refreshVideos(); showView("browse"); notice("Video deleted"); } catch (error) { notice(error.message, true); } });
@@ -394,7 +404,10 @@ async function initialize() {
   if (Number.isSafeInteger(saved) && saved > 0) { try { await loadChannel(saved); } catch { localStorage.removeItem("peertube_local_channel"); } }
   renderChannel();
   renderVideos();
-  state.refreshTimer = setInterval(async () => { if (!state.channel || document.hidden) return; try { if (!element("browseView").hidden) await refreshVideos(); if (state.selected && !["ready", "failed"].includes(state.selected.status)) { const video = await api(`/api/videos/${state.selected.id}`); if (video.status !== state.selected.status) renderVideo(video); } } catch { /* Manual refresh remains available. */ } }, 5000);
+  setupLiveUI();
+  const livePath = location.pathname.match(/^\/live\/([1-9][0-9]*)$/);
+  if (livePath) await openLive(Number(livePath[1]));
+  state.refreshTimer = setInterval(async () => { if (!state.channel || document.hidden) return; try { if (!element("browseView").hidden) await refreshVideos(); if (!element("livesView").hidden) await refreshLives(); if (state.selected && !["ready", "failed"].includes(state.selected.status)) { const video = await api(`/api/videos/${state.selected.id}`); if (video.status !== state.selected.status) renderVideo(video); } } catch { /* Manual refresh remains available. */ } }, 5000);
 }
 
 initialize().catch(error => notice(`Unable to initialize interface: ${error.message}`, true));
