@@ -6,8 +6,10 @@ description: Plan or review computer-use (CUA) grading. Discover reference workf
 # Design and check a CUA verifier
 
 For a focused question, start at the relevant step. For readiness, work
-through all four on one revision. Reuse current [evidence](../../../cua/QA.md#review-artifacts)
-and keep it private.
+through all four on one revision. A focused finding can stay inline.
+For repeatable checks, keep private evidence in
+`<task>/experiment/cua-qa/<snapshot>/`. Record the step, revision and local
+changes. Reuse matching artifacts and start a new snapshot if inputs change.
 
 ## 1. Discover the workflows
 
@@ -34,8 +36,9 @@ other risks that could change the recommendation. Name any you couldn't test.
 
 Record independently established expectations before grading. Leave uncertain
 criteria unlabeled. Reuse matching runs or start fresh for each build.
-For `cua-verify`, [compare the saved runs](../../../cua/QA.md#use-a-tasks-controls)
-with `validate`. For a task-local grader, inspect its native report and trace.
+Use [`cua-verify validate`](../../../cua/README.md#validate-saved-runs) for quick
+comparisons. Add `--require-review` for readiness. For a task-local grader,
+inspect its native report and trace.
 
 Inspect discrepancies, expected failures, retry reversals and a sample of passes.
 
@@ -44,7 +47,21 @@ Inspect discrepancies, expected failures, retry reversals and a sample of passes
    (`shots_judged` when available) and command output. Archives may omit frames.
 3. Do those observations support the grade and reason? Reproduce doubtful steps.
 
-Lead with the decision and the strongest evidence. For each material issue,
-cite the workflow, criterion and reproduction, then give the smallest fix and
-the check to rerun. For a full review, [report coverage and remaining
-gaps](../../../cua/QA.md#task-review). Keep routine passes in the artifacts.
+## Report the decision
+
+Lead with the strongest evidence. Cite each affected workflow, criterion,
+reproduction, smallest fix and rerun. Keep routine passes in the artifacts.
+
+- **Needs revision** when an important behavior lacks a meaningful check,
+  a valid approach loses credit or a confirmed grading error affects credit.
+- **Unverified** when essential evidence is missing or inconclusive.
+- **Ready for the reviewed scope** when important workflows have checks,
+  working and broken controls support the risky decisions and no material
+  issue remains. State the limits of the sample.
+
+For readiness, name unchecked workflows and separate observed behavior from
+source inspection. Report reference matches and confirmed detections out of
+active defects. Count each defect once, including blocked active cases in the
+denominator. List inactive and unknown cases separately. Reserve F1 for
+calibration on a fixed labeled set. Record the decision in the task README.
+Before upload, check the [judge and trace requirements](../../requirement.md#llm-judges).

@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.capabilities import Caching, RetryOnModelErrors
 from pydantic_ai.messages import ModelResponse
@@ -43,14 +43,12 @@ CheckCode = Literal[
 ]
 
 
-class AuditFinding(BaseModel):
-    """One local pre-trial finding with a checklist code and source evidence."""
+class _Finding(BaseModel):
+    """Evidence and checklist code supplied by the auditor."""
 
     model_config = ConfigDict(extra="forbid")
 
-    # Evidence fields precede classification so the model quotes before judging.
     criterion_id: str | None = Field(
-        default=None,
         description="Affected criterion id from the rubric, or null for whole-file/coverage findings.",
     )
     check_code: CheckCode = Field(
@@ -65,11 +63,6 @@ class AuditFinding(BaseModel):
         description="Verbatim quote from the rubric/context, or '(no matching criterion)'.",
     )
 
-    # Shared pre-trial concepts, with local severity labels.
-    source: Literal["pre_trial"] = "pre_trial"
-    problem_type: Literal["mismatch", "incompleteness"]
-    dimension: Literal["verifier"] = "verifier"
-    tier: Literal["high", "low"]
     file: str = Field(
         min_length=1,
         description="Task-relative path to the file that needs editing.",
@@ -83,10 +76,14 @@ class AuditFinding(BaseModel):
         description="Concrete fix to instruction.md or the rubric without leaking solution hints.",
     )
 
-    @model_validator(mode="after")
-    def _order_lines(self) -> AuditFinding:
-        self.line_end = max(self.line_end, self.line_start)
-        return self
+
+class AuditFinding(_Finding):
+    """Public report entry with classification derived from the checklist code."""
+
+    source: Literal["pre_trial"] = "pre_trial"
+    problem_type: Literal["mismatch", "incompleteness"]
+    dimension: Literal["verifier"] = "verifier"
+    tier: Literal["high", "low"]
 
 
 class AuditCheck(BaseModel):
@@ -111,7 +108,7 @@ class _PassFindingsOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     checks: list[AuditCheck]
-    findings: list[AuditFinding]
+    findings: list[_Finding]
 
 
 class AuditReport(BaseModel):
@@ -163,15 +160,18 @@ def _display_path(path: Path, task_root: Path | None) -> str:
     return path.name
 
 
-def _number_lines(text: str) -> str:
-    return "\n".join(f"{idx}: {line}" for idx, line in enumerate(text.splitlines(), 1))
+def _source_block(label: str, path: str, text: str) -> str:
+    """Number each source line, keeping embedded Markdown inside the code block."""
+    lines = (f"{i}: {line}" for i, line in enumerate(text.splitlines(), 1))
+    return "\n".join([f"## {label} — {path}", "```", *lines, "```"])
 
 
-def _clamp_finding(
-    finding: AuditFinding,
+def _report_finding(
+    finding: _Finding,
     file_line_counts: dict[str, int],
     fallback_file: str,
 ) -> AuditFinding:
+    """Classify one validated finding and bound its location to the supplied files."""
     target = finding.file
     if target not in file_line_counts:
         # Match by basename when the LLM omitted leading directories.
@@ -180,9 +180,42 @@ def _clamp_finding(
     max_line = max(1, file_line_counts.get(target, 1))
     start = max(1, min(finding.line_start, max_line))
     end = max(start, min(finding.line_end, max_line))
-    return finding.model_copy(
-        update={"file": target, "line_start": start, "line_end": end}
+    coverage = finding.check_code.startswith("T2")
+    low = coverage or finding.check_code in {"T1-10", "T3-19"}
+    fields = finding.model_dump()
+    fields.update(file=target, line_start=start, line_end=end)
+    return AuditFinding(
+        **fields,
+        problem_type="incompleteness" if coverage else "mismatch",
+        tier="low" if low else "high",
     )
+
+
+def _validate_quotes(finding: _Finding, brief: str, sources: list[str]) -> None:
+    """Require source-backed quotes, allowing line wrapping and rubric-only defects.
+
+    Coverage findings must cite the missing requirement in the brief. All other
+    findings must cite an existing rubric or context. Ask for a corrected answer
+    when either quote is unsupported.
+    """
+    coverage = finding.check_code.startswith("T2")
+    instruction = " ".join(finding.instruction_quote.split())
+    rubric = " ".join(finding.rubric_quote.split())
+    if instruction == "(not mentioned in instruction.md)":
+        if coverage:
+            raise ModelRetry("T2 must quote the uncovered requirement from the brief.")
+    elif instruction not in " ".join(brief.split()):
+        raise ModelRetry(
+            f"{finding.check_code}: quote the brief exactly. Could not find {instruction!r}."
+        )
+
+    if rubric == "(no matching criterion)":
+        if not coverage:
+            raise ModelRetry("Only coverage findings may omit the rubric quote.")
+    elif not any(rubric in " ".join(text.split()) for text in sources):
+        raise ModelRetry(
+            f"{finding.check_code}: quote the rubric or context exactly. Could not find {rubric!r}."
+        )
 
 
 def _add_usage(total: TokenUsage, run_usage: Any) -> TokenUsage:
@@ -252,29 +285,7 @@ def _validate_pass(
             "Match every finding to a check marked finding with the same ID and aspect, and vice versa."
         )
     for finding in output.findings:
-        coverage = finding.check_code.startswith("T2")
-        problem = "incompleteness" if coverage else "mismatch"
-        low = coverage or finding.check_code in {"T1-10", "T3-19"}
-        tier = "low" if low else "high"
-        if (finding.problem_type, finding.tier) != (problem, tier):
-            raise ModelRetry(
-                f"{finding.check_code} requires problem_type={problem} and tier={tier}."
-            )
-        absent = finding.instruction_quote == "(not mentioned in instruction.md)"
-        missing = finding.rubric_quote == "(no matching criterion)"
-        if (absent and not finding.check_code.startswith("T1")) or (
-            not absent and finding.instruction_quote not in instruction
-        ):
-            raise ModelRetry(
-                "Quote the exact instruction text. Only T1 permits an undisclosed requirement."
-            )
-        if (missing and not coverage) or (
-            not missing
-            and not any(finding.rubric_quote in text for text in rubric_sources)
-        ):
-            raise ModelRetry(
-                "Quote the exact rubric or context text. Only T2 permits a missing criterion."
-            )
+        _validate_quotes(finding, instruction, rubric_sources)
     return output
 
 
@@ -345,9 +356,9 @@ async def audit_rubric(
     for rel, txt in zip(toml_rels, toml_texts, strict=True):
         file_line_counts[rel] = max(1, len(txt.splitlines()))
 
-    shared = {instr_rel: _number_lines(instr_text)}
+    shared = [_source_block("Brief", instr_rel, instr_text)]
     if context_rel:
-        shared[context_rel] = _number_lines(context_text)
+        shared.append(_source_block("Context", context_rel, context_text))
     tomls = dict(zip(toml_rels, toml_texts, strict=True))
     coverage_rel = (
         _display_path(coverage_path, resolved_root) if coverage_path else None
@@ -379,19 +390,40 @@ async def audit_rubric(
             session: One session, or None for the final review of all files.
         """
         nonlocal total_usage, resolved_name
-        data: dict[str, Any] = {
-            "brief_and_context": shared,
-            "sessions": {path: _number_lines(raw) for path, raw in files.items()},
-        }
+        blocks = shared.copy()
         if session:
-            data["criterion_ids"] = [c.id for c in session.criteria]
-        elif coverage_rel and coverage_text:
-            data["coverage_material"] = {coverage_rel: _number_lines(coverage_text)}
+            stage = "Session review"
+            ids = ", ".join(c.id for c in session.criteria)
+            scope = (
+                f"Criterion IDs: {ids}\nReturn {2 * len(session.criteria)} checks. "
+                "Only alignment and scenario for each ID, with T1 or T3 findings. "
+                "Other sessions are reviewed separately."
+            )
+        else:
+            stage = "Whole-rubric review"
+            scope = (
+                "Return only two checks, coverage and scoring, both with null criterion_id. "
+                "Only T2 or T7 findings with null criterion_id belong here."
+            )
+            if rubric_path.is_file():
+                scope += (
+                    " Only one file was selected. If it is part of a larger suite "
+                    "(e.g. a numbered file under sessions/), mark coverage blocked. "
+                    "Do not infer missing workflows from omitted sessions."
+                )
+        blocks.extend(
+            _source_block("Session", path, raw) for path, raw in files.items()
+        )
+        if not session and coverage_rel and coverage_text:
+            blocks.append(
+                _source_block("Coverage material", coverage_rel, coverage_text)
+            )
 
         agent = Agent(
             model=model,
             system_prompt=system_prompt,
             output_type=_PassFindingsOutput,
+            retries={"output": 3},
             capabilities=[
                 RetryOnModelErrors(
                     max_attempts=model_retries, initial_delay=2.0, max_delay=60.0
@@ -407,14 +439,13 @@ async def audit_rubric(
                 output, session, instr_text, [context_text, *files.values()]
             )
 
-        stage = "Session review" if session else "Whole-rubric review"
-        res = await agent.run(stage + "\n" + json.dumps(data, ensure_ascii=False))
+        res = await agent.run("\n\n".join([stage, *blocks, scope]))
         total_usage = _add_usage(total_usage, res.usage)
         resolved_name = _resolved_model(list(res.all_messages()), resolved_name)
         checks.extend(res.output.checks)
         fallback = next(iter(files)) if session else instr_rel
         findings.extend(
-            _clamp_finding(f, file_line_counts, fallback) for f in res.output.findings
+            _report_finding(f, file_line_counts, fallback) for f in res.output.findings
         )
 
     for session, rel in zip(rubric.sessions, toml_rels, strict=True):
@@ -425,7 +456,7 @@ async def audit_rubric(
     low_n = sum(1 for f in findings if f.tier == "low")
     blocked = sum(c.status == "blocked" for c in checks)
     summary = (
-        f"Reviewed {len(rubric.sessions)} sessions with {len(rubric.criteria)} criteria. "
+        f"Sessions reviewed {len(rubric.sessions)}, criteria reviewed {len(rubric.criteria)}. "
         f"High findings {high_n}, low findings {low_n}, blocked checks {blocked}."
     )
     return AuditReport(

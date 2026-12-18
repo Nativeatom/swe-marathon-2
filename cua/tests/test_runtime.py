@@ -45,6 +45,7 @@ from cua_verifier import (
     select_shots_for_criterion,
     write_reward_outputs,
 )
+from cua_verifier.audit import CheckCode, _Finding, _validate_quotes
 from cua_verifier.cli import _parse_params
 from cua_verifier.cli import main as cli_main
 from cua_verifier.desktop import _x11_key
@@ -57,7 +58,7 @@ from cua_verifier.session import (
     scale_png_for_model,
 )
 from PIL import Image
-from pydantic_ai import BinaryImage
+from pydantic_ai import BinaryImage, ModelRetry
 from pydantic_ai.computer_use import (
     Click,
     CursorPosition,
@@ -2420,10 +2421,6 @@ def test_audit_rubric_two_pass_and_line_clamping(tmp_path: Path) -> None:
                         "check_code": "T1-04",
                         "instruction_quote": "(not mentioned in instruction.md)",
                         "rubric_quote": "Window title uses an em-dash.",
-                        "source": "pre_trial",
-                        "problem_type": "mismatch",
-                        "dimension": "verifier",
-                        "tier": "high",
                         "file": "01_open.toml",
                         "line_start": 6,
                         "line_end": 999,
@@ -2468,10 +2465,6 @@ def test_audit_rubric_two_pass_and_line_clamping(tmp_path: Path) -> None:
                         "check_code": "T2-02",
                         "instruction_quote": "Users can export STL files.",
                         "rubric_quote": "(no matching criterion)",
-                        "source": "pre_trial",
-                        "problem_type": "incompleteness",
-                        "dimension": "verifier",
-                        "tier": "low",
                         "file": "instruction.md",
                         "line_start": 3,
                         "line_end": 3,
@@ -2499,11 +2492,12 @@ def test_audit_rubric_two_pass_and_line_clamping(tmp_path: Path) -> None:
     assert "1: Build a CAD viewer." in prompts_seen[0]
     assert "Left pane is submission" in prompts_seen[0]
     assert "Whole-rubric review" in prompts_seen[2]
-    material = json.loads(prompts_seen[2].split("\n", 1)[1])["coverage_material"]
-    assert material == {
-        "workflows.md": "1: Open: test_open.py asserts model_loaded().\n2: Export: proposed probe."
-    }
-    assert all("coverage_material" not in prompt for prompt in prompts_seen[:2])
+    assert "## Coverage material — workflows.md" in prompts_seen[2]
+    assert (
+        "1: Open: test_open.py asserts model_loaded().\n2: Export: proposed probe."
+        in prompts_seen[2]
+    )
+    assert all("## Coverage material" not in prompt for prompt in prompts_seen[:2])
     assert all("proposed probe" not in prompt for prompt in prompts_seen[:2])
     assert (
         report.coverage_file == "workflows.md"
@@ -2520,18 +2514,21 @@ def test_audit_rubric_two_pass_and_line_clamping(tmp_path: Path) -> None:
     assert isinstance(f_high, AuditFinding)
     assert f_high.file == "tests/cua/sessions/01_open.toml"
     assert f_high.line_start == 6 and f_high.line_end == 6  # clamped to file length
+    assert f_high.tier == "high" and f_high.problem_type == "mismatch"
     assert f_high.source == "pre_trial" and f_high.dimension == "verifier"
 
     f_low = report.findings[1]
     assert f_low.file == "instruction.md"
     assert f_low.problem_type == "incompleteness" and f_low.check_code == "T2-02"
+    assert f_low.tier == "low"
+    assert AuditReport.model_validate_json(report.model_dump_json()) == report
 
 
 @pytest.mark.parametrize("reopen", [False, True])
 def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
     """Exercise both sides of a persistence check with simulated, explicitly labeled decisions."""
     brief = tmp_path / "instruction.md"
-    brief.write_text("Save edits across restarts.")
+    brief.write_text("Save edits\n  across restarts.")
     rubric = tmp_path / "save.toml"
     action = (
         "Restart and reopen the file to check the edit."
@@ -2560,9 +2557,9 @@ def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
             for part in msg.parts
             if isinstance(part, UserPromptPart)
         )
-        stage, raw = request.split("\n", 1)
-        body = json.loads(raw)
-        source = body["sessions"]["save.toml"]
+        stage, source = request.split("\n", 1)
+        assert "## Session — save.toml" in source
+        assert '3: [[criterion]]\n4: id = "save"' in source
         assert action in source and "Save check succeeds" in source
         assert (
             "2.5" in source
@@ -2571,7 +2568,8 @@ def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
         )
         findings = []
         if calls == 1:
-            assert stage == "Session review" and body["criterion_ids"] == ["save"]
+            assert stage == "Session review" and "Criterion IDs: save" in source
+            assert "Only alignment and scenario" in source
             checks = [
                 _audit_check("save", "alignment", "The brief requires persistence."),
                 _audit_check(
@@ -2590,8 +2588,6 @@ def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
                         "check_code": "T3-08",
                         "instruction_quote": "Save edits across restarts.",
                         "rubric_quote": action,
-                        "problem_type": "mismatch",
-                        "tier": "high",
                         "file": "save.toml",
                         "line_start": 7,
                         "line_end": 7,
@@ -2601,7 +2597,10 @@ def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
                     }
                 )
         else:
-            assert stage == "Whole-rubric review" and "coverage_material" not in body
+            assert (
+                stage == "Whole-rubric review" and "## Coverage material" not in source
+            )
+            assert "Return only two checks" in source and "Only one file" in source
             checks = [
                 _audit_check(
                     None, "coverage", "The save criterion targets persistence."
@@ -2623,7 +2622,15 @@ def test_audit_scenario_evidence(tmp_path: Path, reopen: bool) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    ["missing", "duplicate", "unknown", "skipped", "unmatched", "quote", "downgrade"],
+    [
+        "missing",
+        "duplicate",
+        "unknown",
+        "skipped",
+        "unmatched",
+        "quote",
+        "invented_brief",
+    ],
 )
 def test_audit_rejects_incomplete_reviews(tmp_path: Path, error: str) -> None:
     """Ensure invalid session outputs retry and never become clean reports."""
@@ -2648,17 +2655,17 @@ def test_audit_rejects_incomplete_reviews(tmp_path: Path, error: str) -> None:
         checks[1]["status"] = "not_applicable"
     else:
         checks[1]["status"] = "finding"
-        if error in {"quote", "downgrade"}:
+        if error in {"quote", "invented_brief"}:
             findings.append(
                 {
                     "criterion_id": "play",
                     "check_code": "T3-19" if error == "quote" else "T3-02",
-                    "instruction_quote": "Play animation.",
+                    "instruction_quote": "Play animation."
+                    if error == "quote"
+                    else "Invented requirement.",
                     "rubric_quote": "An invented quote"
                     if error == "quote"
                     else "Take one final screenshot.",
-                    "problem_type": "mismatch",
-                    "tier": "low",
                     "file": "play.toml",
                     "line_start": 4,
                     "line_end": 4,
@@ -2690,4 +2697,33 @@ def test_audit_rejects_incomplete_reviews(tmp_path: Path, error: str) -> None:
 
     with pytest.raises(RuntimeError, match="retries"):
         asyncio.run(audit_rubric(brief, rubric, model=FunctionModel(invalid)))
-    assert attempts > 1
+    assert attempts == 4
+
+
+@pytest.mark.parametrize("code", ["T3-02", "T7-02"])
+def test_rubric_only_evidence(code: CheckCode) -> None:
+    """An internal flaw needs a rubric quote. A missing workflow needs a brief quote."""
+    finding = _Finding(
+        criterion_id="save" if code == "T3-02" else None,
+        check_code=code,
+        instruction_quote="(not mentioned in instruction.md)",
+        rubric_quote="Full credit for opening the dialog.",
+        file="save.toml",
+        line_start=2,
+        line_end=3,
+        title="Opening the dialog earns credit twice.",
+        detail="A user can cancel without saving and keep full credit.",
+        recommendation="Check the file after saving.",
+    )
+    sources = ["Full credit for opening\n  the dialog."]
+    _validate_quotes(finding, "Edit a file.", sources)
+    with pytest.raises(ModelRetry, match="rubric quote"):
+        _validate_quotes(
+            finding.model_copy(update={"rubric_quote": "(no matching criterion)"}),
+            "Edit a file.",
+            sources,
+        )
+    with pytest.raises(ModelRetry, match="T2"):
+        _validate_quotes(
+            finding.model_copy(update={"check_code": "T2-02"}), "Edit a file.", sources
+        )

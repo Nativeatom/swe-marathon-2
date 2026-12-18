@@ -36,22 +36,7 @@ State which workflow families were sampled or omitted. Show the author any
 decision that changes what counts as correct. Avoid a row per button or a
 percentage of the whole application when the denominator is unknown.
 
-## Where source coverage helps
-
-Use the task's own instrumentation on an author-only reference build when
-available. Separate batch tests, scripted GUI tests and CUA. Check the build,
-inputs, completed runs and counter flushes before comparing snapshots. For
-gcovr JSON traces from one build, run from the repository root with a fresh
-output path in the [review folder](../../../../cua/QA.md#review-artifacts).
-
-```bash
-uv run --frozen python cua/tools/reference_coverage.py \
-  "$cov/trace_batch.json" "$cov/trace_gui.json" "$cov/trace_cua.json" \
-  > "$review/coverage.json"
-```
-
-Inspect untouched files behind important workflows. For paths that ran, find
-the assertion that would detect a wrong result. Add relevant observations to
-the inventory. An unmeasured stage stays unknown. If no instrumentation exists,
-continue with source inspection and behavioral probes. Line coverage has no
-pass threshold.
+Use existing reference coverage traces to find untouched code behind important
+workflows. Check that the build and inputs match. A line hit only shows that
+code ran. Look for an assertion that would catch a wrong result. If no traces
+exist, continue with source inspection and behavioral probes.

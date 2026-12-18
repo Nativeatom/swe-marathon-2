@@ -19,15 +19,14 @@ controls would miss. Use whichever question fits.
    case with one change on the same input and seed. Use a private scratch
    copy. Keep the benchmark and saved runs intact.
 2. Confirm the behavior on both sides, even for existing mutants. Open
-   the app for visual claims or parse the output for data
-   claims. For randomized inputs, try a seed where the effect should be
-   clear and another where it could disappear. Repeat an unchanged run
-   if normal variation could explain the difference.
+   the app for visual claims or parse the output for data claims. For
+   randomized inputs, try a seed where the effect should be clear and
+   another where it could disappear. Repeat an unchanged run if normal
+   variation could explain the difference.
 3. Exercise the actual check or evidence helper. If a prerequisite blocked
    the target, report where it stopped. Otherwise verify both inputs were
-   read successfully. Compare the exact evidence
-   available after truncation, selection and retries. Inspect other checks
-   that could catch the same defect.
+   read successfully. Compare what survives truncation, screenshot
+   selection and retries. Inspect other checks that could catch the same defect.
 4. Name what you exercised. A synthetic report tests how the scorer reads
    a verdict. A helper test shows what one check detects. A reference run
    shows what the app does. Only a reviewed grading run establishes a
@@ -42,4 +41,4 @@ possible. Keep reproducible probes in the private review folder. With an
 authorized fix, rerun both sides. If the fix restricts how a result looks
 or how the user reaches it, try a second valid approach too.
 State what remains unverified. Hand confirmed expectations
-to [validation](../../../../cua/QA.md#use-a-tasks-controls).
+to [validation](../../../../cua/README.md#validate-saved-runs).

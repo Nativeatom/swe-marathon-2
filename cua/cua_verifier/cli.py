@@ -292,6 +292,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             context_file=args.context_file,
             case_ids=args.case,
             review=args.review,
+            require_review=args.require_review,
         )
         _emit_qa_report(report.model_dump_json(indent=2), args.out)
         return report.exit_code
@@ -565,6 +566,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate_p.add_argument(
         "--review", type=Path, help="Independent diagnoses for saved runs"
+    )
+    validate_p.add_argument(
+        "--require-review",
+        action="store_true",
+        help="Require review of each expected non-pass and mismatch",
     )
     validate_p.add_argument("--out", type=Path, help="Also save JSON at a new path")
 

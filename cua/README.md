@@ -153,8 +153,7 @@ the evidence when an archive omits some of the original frames.
 
 ## Linting and pre-trial rubric audit
 
-Before writing a rubric, [map the reference workflows](../resources/skills/cua-qa/references/discover.md).
-Keep the [review artifacts](QA.md#review-artifacts) outside the task bundle.
+For a task review, start with the [CUA QA skill](../resources/skills/cua-qa/SKILL.md).
 
 Statically check rubric TOML syntax, schema, and `{P:...}` placeholders with `cua-verify lint`:
 
@@ -165,7 +164,9 @@ uv run --project cua cua-verify lint \
 ```
 
 `cua-verify audit` reviews the verifier design before a trial. It runs lint,
-then makes one model call per session and one final call across all sessions.
+then reviews each session and makes a final pass over the supplied files.
+Use the full sessions directory to assess task coverage. A single-file audit
+can only describe that file. Invalid replies get up to three retries.
 It launches no app and assigns no reward.
 
 - For each criterion, the reviewer checks whether a valid implementation could
@@ -187,7 +188,7 @@ uv run --project cua cua-verify audit \
 Both `audit` and `validate` print JSON. Use `--out` with a new path to save a copy.
 Neither command overwrites a file or writes to `reward-details.json`.
 
-The audit report includes local `findings` with [Oddish checklist codes](QA.md#oddish-review) and a
+The audit report includes local `findings` with [Oddish checklist codes](../resources/skills/cua-qa/references/audit.md#report-findings) and a
 `checks` list. Each check records the aspect, criterion ID (null for the final
 review), reason and status. A `reviewed` check found no defect. A `finding`
 links to a defect. A `blocked` check names missing information. Coverage can
@@ -199,17 +200,83 @@ provider errors or invalid replies after retries also exit `2`. For a review in
 a local coding-agent session without a separate provider key, use the
 [local audit checklist](../resources/skills/cua-qa/references/audit.md).
 
-## Testing on working and broken builds
+## Validate saved runs
 
-Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md) to pick workflows
-and [challenge the checks](../resources/skills/cua-qa/references/challenge.md).
-For example, can the grader tell a saved edit from a success message followed
-by lost data on reload? Then use `cua-verify validate`
-to compare normal verifier reports with private expectations. An expected
-failure stays open until a reviewer checks why it failed.
+Compare private [control labels](examples/qa/controls.json) with reports from
+the normal task runner. Each build starts with fresh app state. Keep labels
+outside the app and model inputs. Place each report and its traces under
+`$runs/<case-id>/`. Use a fresh run after changing the build, input, scenario
+or Explorer.
 
-The [validation guide](QA.md) includes a Chromium example that runs without
-model credentials and shows how to record an independent review.
+```bash
+uv run --project cua cua-verify validate \
+  --manifest "$review/controls.json" --runs-dir "$runs" \
+  --rubric "$sessions" --context-file "$context" --out "$review/check.json"
+```
+
+- Set `version` to 1 and name the `task`. An optional integer `seed` must match
+  every selected report. Repeat `--case ID` to check a subset.
+- Give each case a unique `id`, a `kind` (reference, mutant, stub, injection or
+  agent_submission) and `expected` verdicts. Label only verified criteria.
+  A reference expects passes. A mutant needs a fail or partial. Use
+  `{"*":"pass","save":"fail"}` only if every other criterion should pass.
+- Supply the original rubric and shared context, if any. The command checks
+  the digest after resolving saved parameters. For archived runs without
+  rubric files, pin each case's 12-character `rubric_sha256` and use explicit
+  criterion IDs. This only checks the pin.
+
+Read each case's `error` before interpreting `counts`. A comparison is a
+`match`, `mismatch` or `unavailable`. Inspect `actual` for a missing verdict,
+exclusion or insufficient evidence. A match alone cannot establish that a
+defect caused the failure.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All selected labels matched and any required review is complete. |
+| 1 | A grade differed or a reviewer found an unrelated cause. |
+| 2 | Invalid input, incomplete evidence or missing required review. This takes precedence over 1. |
+
+### Try both validation modes
+
+The [example](examples/qa/demo.py) uses real Chromium on loopback and scripted
+models. Run it from the repository root without provider credentials.
+
+```bash
+uv run --project cua playwright install chromium
+example=cua/examples/qa
+runs="$(mktemp -d)/runs"
+check_controls() {
+  uv run --project cua cua-verify validate --manifest "$example/controls.json" \
+    --rubric "$example/settings.toml" --runs-dir "$runs" "$@"
+}
+uv run --project cua python "$example/demo.py" "$runs"
+check_controls --out "$runs/check.json"
+```
+
+Both labels match, so this exits 0. Add `--require-review` for sign-off.
+It exits 2 while an expected non-pass or mismatch still has `needs_review` set.
+Open both builds' `cua_traces/settings/run_1/shots/` folders. Both indicators
+should be green in `save-clicked.png`. Only the working one should stay green
+in `save-reloaded.png`. If so, save this as `$runs/review.json` using the
+forgetful case's `review_key` from `check.json`.
+
+```json
+{
+  "forgetful": {
+    "review_key": "paste the key here",
+    "criteria": {
+      "save": {"outcome": "confirmed", "evidence": "Green after Save, red on reload. The working build stays green."}
+    }
+  }
+}
+```
+
+Run `check_controls --require-review --review "$runs/review.json"` for exit 0.
+Reviews bind to the labels and saved report. A stale key blocks validation.
+Use `inactive`, `unreached` or `unclear` for inconclusive cases and `unrelated`
+for a failure caused by another defect. Only a confirmed mismatch gets a
+`mistake` of `false_pass`, `false_failure` or `grade_disagreement` (partial vs fail).
+Reviews never change grades or make missing evidence count as a match.
 
 ## Development
 

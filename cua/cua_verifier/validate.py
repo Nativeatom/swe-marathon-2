@@ -86,21 +86,52 @@ class Comparison(BaseModel):
     expected: Verdict
     actual: CriterionVerdict | None
     review: Review | None
-    outcome: Literal[
-        "matched",
-        "mismatch",
-        "false_pass",
-        "false_failure",
-        "grade_disagreement",
-        "needs_review",
-        "unreached",
-        "inactive",
-        "unrelated",
-        "unclear",
-        "insufficient_evidence",
-        "excluded",
-        "missing",
-    ]
+
+    @computed_field
+    @property
+    def outcome(self) -> Literal["match", "mismatch", "unavailable"]:
+        """Compare the saved verdict with the label independently of any review."""
+        if (
+            self.actual is None
+            or self.actual.excluded
+            or self.actual.failure_source == "insufficient_evidence"
+        ):
+            return "unavailable"
+        return "match" if self.actual.status == self.expected else "mismatch"
+
+    @computed_field
+    @property
+    def mistake(
+        self,
+    ) -> Literal["false_pass", "false_failure", "grade_disagreement"] | None:
+        """Classify only mismatches confirmed against independent evidence."""
+        if (
+            self.outcome != "mismatch"
+            or not self.review
+            or self.review.outcome != "confirmed"
+        ):
+            return None
+        if self.expected == "pass":
+            return "false_failure"
+        if self.actual and self.actual.status == "pass":
+            return "false_pass"
+        return "grade_disagreement"
+
+    @computed_field
+    @property
+    def needs_review(self) -> bool:
+        """Flag a comparable result that still needs evidence for sign-off."""
+        if self.review or self.outcome == "unavailable":
+            return False
+        return self.expected != "pass" or self.outcome == "mismatch"
+
+    def exit_code(self, require_review: bool) -> int:
+        """Keep incomplete evidence distinct from a wrong grade or an unrelated failure."""
+        if self.outcome == "unavailable" or (require_review and self.needs_review):
+            return 2
+        if self.review and self.review.outcome != "confirmed":
+            return 1 if self.review.outcome == "unrelated" else 2
+        return int(self.outcome == "mismatch")
 
 
 class CaseResult(BaseModel):
@@ -124,6 +155,7 @@ class ValidationReport(BaseModel):
     version: Literal[1] = 1
     task: str
     cases: list[CaseResult]
+    require_review: bool = False
 
     @computed_field
     @property
@@ -137,22 +169,16 @@ class ValidationReport(BaseModel):
     @property
     def exit_code(self) -> int:
         """Return 2 for incomplete results, 1 for discrepancies and 0 for a clean run."""
-        counts = self.counts
-        if (
-            any(c.error or not c.comparisons for c in self.cases)
-            or not counts
-            or counts.keys()
-            - {
-                "matched",
-                "mismatch",
-                "false_pass",
-                "false_failure",
-                "grade_disagreement",
-                "unrelated",
-            }
-        ):
+        if any(case.error or not case.comparisons for case in self.cases):
             return 2
-        return int(bool(counts.keys() - {"matched"}))
+        return max(
+            (
+                row.exit_code(self.require_review)
+                for case in self.cases
+                for row in case.comparisons
+            ),
+            default=2,
+        )
 
     @computed_field
     @property
@@ -203,51 +229,6 @@ def _expand_labels(
         if status == "partial" and len(criteria[cid].levels) < 3:
             raise ValueError(f"{cid} cannot receive partial credit")
     return labels
-
-
-def _compare(
-    cid: str, expected: Verdict, actual: CriterionVerdict | None, review: Review | None
-) -> Comparison:
-    """Compare one label without treating an unrelated failure as a caught bug.
-
-    Args:
-        cid: Rubric criterion ID.
-        expected: Exact status independently specified for this case.
-        actual: Saved verdict, or None for an omitted criterion.
-        review: Optional diagnosis bound to these artifacts and labels.
-
-    Returns:
-        The verdict and QA outcome. Count a grading error only after independent
-        confirmation of the expected behavior on the reviewed run.
-    """
-    if actual is None:
-        outcome = "missing"
-    elif actual.excluded:
-        outcome = "excluded"
-    elif actual.failure_source == "insufficient_evidence":
-        outcome = "insufficient_evidence"
-    elif review and review.outcome != "confirmed":
-        outcome = review.outcome
-    elif actual.status != expected and review is None:
-        outcome = "mismatch"
-    elif actual.status != expected:
-        if actual.status == "pass":
-            outcome = "false_pass"
-        elif expected == "pass":
-            outcome = "false_failure"
-        else:
-            outcome = "grade_disagreement"
-    elif expected != "pass" and not review:
-        outcome = "needs_review"
-    else:
-        outcome = "matched"
-    return Comparison(
-        criterion_id=cid,
-        expected=expected,
-        actual=actual,
-        review=review,
-        outcome=outcome,
-    )
 
 
 def _check_report(
@@ -316,7 +297,12 @@ def _check_report(
         provenance=report.provenance,
         seed=report.params.get("seed"),
         comparisons=[
-            _compare(cid, status, verdicts.get(cid), reviews.get(cid))
+            Comparison(
+                criterion_id=cid,
+                expected=status,
+                actual=verdicts.get(cid),
+                review=reviews.get(cid),
+            )
             for cid, status in labels.items()
         ],
     )
@@ -329,6 +315,7 @@ def validate_controls(
     rubric: Path | None = None,
     context_file: Path | None = None,
     review: Path | None = None,
+    require_review: bool = False,
     case_ids: list[str] | None = None,
 ) -> ValidationReport:
     """Compare private expectations with reports from the normal task runner.
@@ -339,6 +326,7 @@ def validate_controls(
         rubric: Actual session TOML file or directory, required unless every selected case pins a digest.
         context_file: The verifier's shared session context.
         review: Optional JSON map of diagnoses for saved runs.
+        require_review: Require a diagnosis for every expected non-pass and mismatch.
         case_ids: Restrict reporting to these cases. Default is all.
 
     Returns:
@@ -395,4 +383,6 @@ def validate_controls(
                     case_id=case.id, kind=case.kind, details=str(path), error=str(exc)
                 )
             )
-    return ValidationReport(task=suite.task, cases=results)
+    return ValidationReport(
+        task=suite.task, cases=results, require_review=require_review
+    )

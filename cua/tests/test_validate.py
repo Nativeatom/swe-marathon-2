@@ -91,13 +91,13 @@ def details(tmp_path: Path, rubric: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("diagnosis", "outcome", "code"),
+    ("diagnosis", "code"),
     [
-        ("confirmed", "matched", 0),
-        ("unrelated", "unrelated", 1),
-        ("unreached", "unreached", 2),
-        ("inactive", "inactive", 2),
-        ("unclear", "unclear", 2),
+        ("confirmed", 0),
+        ("unrelated", 1),
+        ("unreached", 2),
+        ("inactive", 2),
+        ("unclear", 2),
     ],
 )
 def test_review(
@@ -106,13 +106,19 @@ def test_review(
     details: Path,
     tmp_path: Path,
     diagnosis: str,
-    outcome: str,
     code: int,
 ) -> None:
-    """A matching non-pass needs an explanation tied to this report and these labels."""
+    """Strict review checks a matching non-pass against the exact report and labels."""
     before = validate_controls(manifest, tmp_path, rubric=rubric)
-    assert before.counts == {"matched": 1, "needs_review": 1}
-    assert before.exit_code == 2
+    assert before.counts == {"match": 2}
+    assert [row.needs_review for row in before.cases[0].comparisons] == [False, True]
+    assert before.exit_code == 0
+    assert (
+        validate_controls(
+            manifest, tmp_path, rubric=rubric, require_review=True
+        ).exit_code
+        == 2
+    )
     review = write_json(
         tmp_path / "review.json",
         {
@@ -130,7 +136,8 @@ def test_review(
     after = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
     assert after.exit_code == code
     row = after.cases[0].comparisons[1]
-    assert row.outcome == outcome
+    assert row.outcome == "match" and row.mistake is None
+    assert row.review and row.review.outcome == diagnosis
     assert row.actual and row.actual.shots_judged == ["after.png"]
     assert row.actual.status == "partial"
     data = json.loads(details.read_text())
@@ -165,7 +172,12 @@ def test_reviewed_discrepancies(
     )
     write_json(details, data)
     before = validate_controls(manifest, tmp_path, rubric=rubric)
-    assert before.counts["mismatch"] == 1 and outcome not in before.counts
+    assert before.counts["mismatch"] == 1 and before.exit_code == 1
+    assert all(row.mistake is None for row in before.cases[0].comparisons)
+    mismatch = next(
+        row for row in before.cases[0].comparisons if row.criterion_id == cid
+    )
+    assert mismatch.needs_review and mismatch.exit_code(require_review=True) == 2
     assessment = {
         "review_key": before.cases[0].review_key,
         "criteria": {
@@ -178,12 +190,17 @@ def test_reviewed_discrepancies(
     }
     review = write_json(tmp_path / "review.json", {"lost": assessment})
     after = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert after.counts == {"matched": 1, outcome: 1}
+    assert after.counts == {"match": 1, "mismatch": 1}
+    reviewed = next(
+        row for row in after.cases[0].comparisons if row.criterion_id == cid
+    )
+    assert not reviewed.needs_review and reviewed.mistake == outcome
     assert after.exit_code == 1
     assessment["criteria"][cid]["outcome"] = "unreached"
     write_json(review, {"lost": assessment})
     blocked = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert blocked.counts == {"matched": 1, "unreached": 1}
+    assert blocked.counts == after.counts
+    assert all(row.mistake is None for row in blocked.cases[0].comparisons)
     assert blocked.exit_code == 2
 
 
@@ -192,9 +209,9 @@ def test_reviewed_discrepancies(
     [
         ({"status": "fail"}, "mismatch", 1),
         ({"status": "pass", "failure_source": "none"}, "mismatch", 1),
-        ({"excluded": True}, "excluded", 2),
-        ({"failure_source": "insufficient_evidence"}, "insufficient_evidence", 2),
-        ({}, "missing", 2),
+        ({"excluded": True}, "unavailable", 2),
+        ({"failure_source": "insufficient_evidence"}, "unavailable", 2),
+        ({}, "unavailable", 2),
     ],
 )
 def test_misses_and_unmeasured(
@@ -214,7 +231,7 @@ def test_misses_and_unmeasured(
         data["verdicts"].pop()
     write_json(details, data)
     report = validate_controls(manifest, tmp_path, rubric=rubric)
-    assert report.counts == {"matched": 1, expected: 1}
+    assert report.counts == {"match": 1, expected: 1}
     assert report.exit_code == code
 
 
@@ -340,10 +357,13 @@ def test_chromium_controls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
         str(runs),
     ]
     output = runs / "report.json"
-    assert main([*args, "--out", str(output)]) == 2
+    assert main([*args, "--out", str(output)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report == json.loads(output.read_text())
-    assert report["counts"] == {"matched": 1, "needs_review": 1}, report["cases"]
+    assert report["counts"] == {"match": 2}, report["cases"]
+    assert main([*args, "--require-review"]) == 2
+    strict = json.loads(capsys.readouterr().out)
+    assert strict["require_review"] and strict["cases"] == report["cases"]
     mutant = report["cases"][1]
     assert mutant["comparisons"][0]["actual"]["status"] == "fail"
     green, red = (0, 128, 0), (255, 0, 0)
@@ -366,6 +386,6 @@ def test_chromium_controls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
             }
         },
     )
-    assert main([*args, "--review", str(review)]) == 0
+    assert main([*args, "--require-review", "--review", str(review)]) == 0
     checked = json.loads(capsys.readouterr().out)
-    assert checked["counts"] == {"matched": 2}
+    assert checked["counts"] == {"match": 2}
