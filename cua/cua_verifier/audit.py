@@ -1,25 +1,23 @@
-"""Pre-trial QA auditor checking alignment between `instruction.md` and CUA TOML rubrics.
+"""Review CUA rubric alignment, scenario design, coverage and scoring before trials.
 
-Emits findings compatible with Oddish's pre-trial `ActionItem` contract (`source`,
-`problem_type`, `dimension`, `tier`, `file`, `line_start`, `line_end`, `title`,
-`detail`, `recommendation`) plus CUA-specific evidence fields (`criterion_id`,
-`check_code`, `instruction_quote`, `rubric_quote`).
+Local findings use Oddish checklist codes and include CUA-specific evidence.
+The hosted audit owns its result envelope, identifiers and final decisions.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.capabilities import Caching, RetryOnModelErrors
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model
 
 from cua_verifier.schema import (
-    Rubric,
     SessionSpec,
     TokenUsage,
     _resolve_toml_files,
@@ -36,11 +34,17 @@ CheckCode = Literal[
     "T1-10",
     "T1-11",
     "T2-02",
+    "T2-05",
+    "T2-07",
+    "T3-02",
+    "T3-08",
+    "T3-19",
+    "T7-02",
 ]
 
 
 class AuditFinding(BaseModel):
-    """One evidence-backed pre-trial CUA rubric finding compatible with Oddish `ActionItem`."""
+    """One local pre-trial finding with a checklist code and source evidence."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -50,16 +54,18 @@ class AuditFinding(BaseModel):
         description="Affected criterion id from the rubric, or null for whole-file/coverage findings.",
     )
     check_code: CheckCode = Field(
-        description="Oddish pre-trial checklist code (T1-01/04/05/09/10/11 or T2-02).",
+        description="Pre-trial checklist code for the defect.",
     )
     instruction_quote: str = Field(
+        pattern=r"\S",
         description="Verbatim quote from instruction.md, or '(not mentioned in instruction.md)'.",
     )
     rubric_quote: str = Field(
+        pattern=r"\S",
         description="Verbatim quote from the rubric/context, or '(no matching criterion)'.",
     )
 
-    # Exact Oddish ActionItem fields.
+    # Shared pre-trial concepts, with local severity labels.
     source: Literal["pre_trial"] = "pre_trial"
     problem_type: Literal["mismatch", "incompleteness"]
     dimension: Literal["verifier"] = "verifier"
@@ -83,15 +89,29 @@ class AuditFinding(BaseModel):
         return self
 
 
+class AuditCheck(BaseModel):
+    """Record the disposition of a requested review even if it found no defect."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criterion_id: str | None = Field(
+        description="Session criterion ID, or null for a whole-rubric check."
+    )
+    aspect: Literal["alignment", "scenario", "coverage", "scoring"]
+    status: Literal["reviewed", "finding", "blocked", "not_applicable"]
+    reason: str = Field(
+        pattern=r"\S",
+        description="Concrete observation, counterexample, missing input or reason this check does not apply.",
+    )
+
+
 class _PassFindingsOutput(BaseModel):
     """Structured output returned by one LLM audit pass."""
 
     model_config = ConfigDict(extra="forbid")
 
-    notes: str = Field(
-        description="Brief summary of what was checked in this pass before listing defects."
-    )
-    findings: list[AuditFinding] = Field(default_factory=list)
+    checks: list[AuditCheck]
+    findings: list[AuditFinding]
 
 
 class AuditReport(BaseModel):
@@ -100,12 +120,14 @@ class AuditReport(BaseModel):
     instruction_file: str
     rubric_path: str
     context_file: str | None = None
+    coverage_file: str | None = None
     model: str
     model_resolved: str | None = None
     sessions_audited: int = 0
     criteria_audited: int = 0
     provenance: dict[str, str] = Field(default_factory=dict)
     summary: str
+    checks: list[AuditCheck] = Field(default_factory=list)
     findings: list[AuditFinding] = Field(default_factory=list)
     usage: TokenUsage | None = None
 
@@ -121,8 +143,15 @@ class AuditReport(BaseModel):
 
     @computed_field
     @property
+    def blocked_count(self) -> int:
+        """Count checks for which the auditor lacked necessary inputs."""
+        return sum(c.status == "blocked" for c in self.checks)
+
+    @computed_field
+    @property
     def passed(self) -> bool:
-        return self.high_count == 0
+        """Return whether the audit completed without high-tier defects."""
+        return self.high_count == 0 and self.blocked_count == 0
 
 
 def _display_path(path: Path, task_root: Path | None) -> str:
@@ -173,89 +202,80 @@ def _resolved_model(messages: list[Any], fallback: str) -> str:
     return fallback
 
 
-def _build_shared_prefix(
-    instr_rel: str,
-    instr_numbered: str,
-    context_rel: str | None,
-    context_numbered: str | None,
-) -> str:
-    parts = [
-        f"## Candidate Contract (`{instr_rel}`)",
-        "```markdown",
-        instr_numbered,
-        "```",
-    ]
-    if context_rel and context_numbered:
-        parts.extend(
-            [
-                "",
-                f"## Shared CUA Session Context (`{context_rel}`)",
-                "```markdown",
-                context_numbered,
-                "```",
-            ]
+def _validate_pass(
+    output: _PassFindingsOutput,
+    session: SessionSpec | None,
+    instruction: str,
+    rubric_sources: list[str],
+) -> _PassFindingsOutput:
+    """Ask the model to repair missing checks, inconsistent findings or invented quotes.
+
+    Args:
+        output: Parsed response from a single audit call.
+        session: Session under review, or None for the whole rubric.
+        instruction: Original candidate brief, without added line numbers.
+        rubric_sources: Raw context and TOML documents visible in this call.
+
+    Returns:
+        The unchanged response when every requested check is accounted for.
+
+    Raises:
+        ModelRetry: The response cannot support a complete audit report.
+    """
+    expected = (
+        {
+            (c.id, aspect)
+            for c in session.criteria
+            for aspect in ("alignment", "scenario")
+        }
+        if session
+        else {(None, "coverage"), (None, "scoring")}
+    )
+    keys = [(c.criterion_id, c.aspect) for c in output.checks]
+    if len(keys) != len(expected) or set(keys) != expected:
+        raise ModelRetry(
+            f"Return each requested check exactly once. Expected {sorted(expected)}."
         )
-    return "\n".join(parts)
-
-
-def _format_session_pass_prompt(
-    shared_prefix: str,
-    instr_rel: str,
-    session_rel: str,
-    session_numbered: str,
-    session: SessionSpec,
-) -> str:
-    criteria_ids = ", ".join(c.id for c in session.criteria)
-    return "\n".join(
-        [
-            shared_prefix,
-            "",
-            f"## Pass 1: Audit Session File (`{session_rel}`)",
-            f"Criteria in this session ({len(session.criteria)}): {criteria_ids}",
-            "```toml",
-            session_numbered,
-            "```",
-            "",
-            (
-                "Inspect EVERY criterion in this session against `instruction.md` (and the shared context). "
-                "Report only genuine mismatch or rubric-ambiguity defects (`T1-01`, `T1-04`, `T1-05`, `T1-09`, `T1-10`, `T1-11`). "
-                "Do NOT report uncovered requirements here (Pass 2 checks whole-rubric coverage). "
-                f"Anchor findings to `{session_rel}` (or `{instr_rel}` when the defect is in `instruction.md`)."
-            ),
-        ]
-    )
-
-
-def _format_coverage_pass_prompt(
-    shared_prefix: str,
-    instr_rel: str,
-    rubric: Rubric,
-    toml_rels: list[str],
-) -> str:
-    catalog_lines: list[str] = []
-    for session, rel in zip(rubric.sessions, toml_rels, strict=True):
-        catalog_lines.append(f"### Session `{session.id}` (`{rel}`)")
-        for c in session.criteria:
-            snippet = " ".join(c.description.split())
-            if len(snippet) > 260:
-                snippet = snippet[:257] + "..."
-            catalog_lines.append(
-                f"- `{c.id}` ({c.type}, weight={c.weight:g}): {snippet}"
+    for check in output.checks:
+        if check.status == "not_applicable" and check.aspect != "coverage":
+            raise ModelRetry(
+                "Only coverage can be not_applicable, for a brief with no UI requirements."
             )
-    return "\n".join(
-        [
-            shared_prefix,
-            "",
-            "## Pass 2: Uncovered UI Requirements (All Sessions)",
-            "\n".join(catalog_lines),
-            "",
-            (
-                "Check whether any clear, user-facing UI/interactive requirement explicitly requested in "
-                f"`{instr_rel}` has NO matching criterion across any session above. "
-                f"Report only `T2-02` (`problem_type='incompleteness'`, `tier='low'`) anchored to the lines in `{instr_rel}`."
-            ),
-        ]
-    )
+
+    aspects = {"T1": "alignment", "T3": "scenario", "T2": "coverage", "T7": "scoring"}
+    flagged = {
+        (c.criterion_id, c.aspect) for c in output.checks if c.status == "finding"
+    }
+    reported = {(f.criterion_id, aspects[f.check_code[:2]]) for f in output.findings}
+    if flagged != reported:
+        raise ModelRetry(
+            "Match every finding to a check marked finding with the same ID and aspect, and vice versa."
+        )
+    for finding in output.findings:
+        coverage = finding.check_code.startswith("T2")
+        problem = "incompleteness" if coverage else "mismatch"
+        low = coverage or finding.check_code in {"T1-10", "T3-19"}
+        tier = "low" if low else "high"
+        if (finding.problem_type, finding.tier) != (problem, tier):
+            raise ModelRetry(
+                f"{finding.check_code} requires problem_type={problem} and tier={tier}."
+            )
+        absent = finding.instruction_quote == "(not mentioned in instruction.md)"
+        missing = finding.rubric_quote == "(no matching criterion)"
+        if (absent and not finding.check_code.startswith("T1")) or (
+            not absent and finding.instruction_quote not in instruction
+        ):
+            raise ModelRetry(
+                "Quote the exact instruction text. Only T1 permits an undisclosed requirement."
+            )
+        if (missing and not coverage) or (
+            not missing
+            and not any(finding.rubric_quote in text for text in rubric_sources)
+        ):
+            raise ModelRetry(
+                "Quote the exact rubric or context text. Only T2 permits a missing criterion."
+            )
+    return output
 
 
 async def audit_rubric(
@@ -264,21 +284,41 @@ async def audit_rubric(
     *,
     model: str | Model,
     context_path: Path | None = None,
+    coverage_path: Path | None = None,
     params: dict[str, Any] | None = None,
     task_root: Path | None = None,
     system_prompt_path: Path = DEFAULT_AUDIT_PROMPT,
     model_retries: int = 4,
 ) -> AuditReport:
-    """Audit alignment between `instruction.md` and a CUA rubric (file or directory).
+    """Lint and review session design, then check coverage and scoring together.
 
-    - Runs `lint_rubric()` up front (preserving `{P:...}` placeholders when `params` is omitted).
-    - Pass 1: one LLM call per session TOML checking every criterion against `instruction.md`.
-    - Pass 2: one LLM call across all sessions checking for uncovered UI requirements.
+    Args:
+        instruction_path: Candidate brief.
+        rubric_path: Single TOML file or directory of sessions.
+        model: Pydantic AI model or provider name for the audit.
+        context_path: Optional shared Explorer context.
+        coverage_path: Optional workflow inventory or test source for the final call.
+        params: Trial parameters for lint validation. Omit to preserve placeholders.
+        task_root: Base for reported paths, defaulting to the brief's directory.
+        system_prompt_path: Markdown audit rules to send to the model.
+        model_retries: Maximum attempts for transient provider errors.
+
+    Returns:
+        Checks, findings and usage for all model calls. No app is launched.
+
+    Raises:
+        OSError: A supplied source cannot be read.
+        ValueError: The rubric fails lint.
+        RuntimeError: The model fails or cannot produce a valid report.
     """
     if not instruction_path.is_file():
         raise FileNotFoundError(f"Instruction file not found: {instruction_path}")
     if context_path is not None and not context_path.is_file():
         raise FileNotFoundError(f"Context file not found: {context_path}")
+
+    coverage_text = coverage_path.read_text(encoding="utf-8") if coverage_path else None
+    if coverage_text is not None and not coverage_text.strip():
+        raise ValueError("Coverage file is empty")
 
     resolved_root = task_root or instruction_path.resolve().parent
     instr_rel = _display_path(instruction_path, resolved_root)
@@ -305,83 +345,102 @@ async def audit_rubric(
     for rel, txt in zip(toml_rels, toml_texts, strict=True):
         file_line_counts[rel] = max(1, len(txt.splitlines()))
 
-    shared_prefix = _build_shared_prefix(
-        instr_rel,
-        _number_lines(instr_text),
-        context_rel,
-        _number_lines(context_text) if context_rel is not None else None,
+    shared = {instr_rel: _number_lines(instr_text)}
+    if context_rel:
+        shared[context_rel] = _number_lines(context_text)
+    tomls = dict(zip(toml_rels, toml_texts, strict=True))
+    coverage_rel = (
+        _display_path(coverage_path, resolved_root) if coverage_path else None
     )
 
     system_prompt = system_prompt_path.read_text(encoding="utf-8")
-    prompt_sha = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()[:12]
+    sources = {
+        "audit_prompt": system_prompt,
+        "audit_schema": json.dumps(
+            _PassFindingsOutput.model_json_schema(), sort_keys=True
+        ),
+        "instruction": instr_text,
+        "rubric": rubric.model_dump_json(),
+    }
+    if coverage_text:
+        sources["coverage"] = coverage_text
     model_label = model if isinstance(model, str) else type(model).__name__
 
-    agent = Agent(
-        model=model,
-        system_prompt=system_prompt,
-        output_type=_PassFindingsOutput,
-        capabilities=[
-            RetryOnModelErrors(
-                max_attempts=model_retries,
-                initial_delay=2.0,
-                max_delay=60.0,
-            ),
-            Caching(),
-        ],
-    )
-
+    checks: list[AuditCheck] = []
     findings: list[AuditFinding] = []
     total_usage = TokenUsage()
     resolved_name = model_label
 
-    async def _run_pass(prompt_text: str) -> _PassFindingsOutput:
+    async def _run_pass(files: dict[str, str], session: SessionSpec | None) -> None:
+        """Append validated checks, findings and token usage from one model call.
+
+        Args:
+            files: Task-relative TOML paths mapped to full source text.
+            session: One session, or None for the final review of all files.
+        """
         nonlocal total_usage, resolved_name
-        res = await agent.run(prompt_text)
+        data: dict[str, Any] = {
+            "brief_and_context": shared,
+            "sessions": {path: _number_lines(raw) for path, raw in files.items()},
+        }
+        if session:
+            data["criterion_ids"] = [c.id for c in session.criteria]
+        elif coverage_rel and coverage_text:
+            data["coverage_material"] = {coverage_rel: _number_lines(coverage_text)}
+
+        agent = Agent(
+            model=model,
+            system_prompt=system_prompt,
+            output_type=_PassFindingsOutput,
+            capabilities=[
+                RetryOnModelErrors(
+                    max_attempts=model_retries, initial_delay=2.0, max_delay=60.0
+                ),
+                Caching(),
+            ],
+        )
+
+        @agent.output_validator
+        def validate(output: _PassFindingsOutput) -> _PassFindingsOutput:
+            """Validate the parsed output against only the sources in this request."""
+            return _validate_pass(
+                output, session, instr_text, [context_text, *files.values()]
+            )
+
+        stage = "Session review" if session else "Whole-rubric review"
+        res = await agent.run(stage + "\n" + json.dumps(data, ensure_ascii=False))
         total_usage = _add_usage(total_usage, res.usage)
         resolved_name = _resolved_model(list(res.all_messages()), resolved_name)
-        return res.output
-
-    # Pass 1: check every criterion in each session against instruction.md.
-    for session, rel, raw_toml in zip(
-        rubric.sessions, toml_rels, toml_texts, strict=True
-    ):
-        prompt = _format_session_pass_prompt(
-            shared_prefix, instr_rel, rel, _number_lines(raw_toml), session
+        checks.extend(res.output.checks)
+        fallback = next(iter(files)) if session else instr_rel
+        findings.extend(
+            _clamp_finding(f, file_line_counts, fallback) for f in res.output.findings
         )
-        out = await _run_pass(prompt)
-        for item in out.findings:
-            findings.append(_clamp_finding(item, file_line_counts, fallback_file=rel))
 
-    # Pass 2: check instruction.md for uncovered UI requirements across all sessions.
-    cov_prompt = _format_coverage_pass_prompt(
-        shared_prefix, instr_rel, rubric, toml_rels
-    )
-    cov_out = await _run_pass(cov_prompt)
-    for item in cov_out.findings:
-        findings.append(_clamp_finding(item, file_line_counts, fallback_file=instr_rel))
+    for session, rel in zip(rubric.sessions, toml_rels, strict=True):
+        await _run_pass({rel: tomls[rel]}, session)
+    await _run_pass(tomls, None)
 
     high_n = sum(1 for f in findings if f.tier == "high")
     low_n = sum(1 for f in findings if f.tier == "low")
+    blocked = sum(c.status == "blocked" for c in checks)
     summary = (
-        f"Audited {len(rubric.sessions)} session(s) and {len(rubric.criteria)} criterion/criteria: "
-        f"{high_n} high, {low_n} low finding(s)."
+        f"Reviewed {len(rubric.sessions)} sessions with {len(rubric.criteria)} criteria. "
+        f"High findings {high_n}, low findings {low_n}, blocked checks {blocked}."
     )
     return AuditReport(
         instruction_file=instr_rel,
         rubric_path=rubric_rel,
         context_file=context_rel,
+        coverage_file=coverage_rel,
+        checks=checks,
         model=model_label,
         model_resolved=resolved_name,
         sessions_audited=len(rubric.sessions),
         criteria_audited=len(rubric.criteria),
         provenance={
-            "audit_prompt_sha256": prompt_sha,
-            "instruction_sha256": hashlib.sha256(
-                instr_text.encode("utf-8")
-            ).hexdigest()[:12],
-            "rubric_sha256": hashlib.sha256(
-                rubric.model_dump_json().encode("utf-8")
-            ).hexdigest()[:12],
+            f"{name}_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+            for name, text in sources.items()
         },
         summary=summary,
         findings=findings,

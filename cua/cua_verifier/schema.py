@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from pathlib import Path
@@ -101,6 +102,11 @@ class Rubric(BaseModel):
     @property
     def criteria(self) -> list[Criterion]:
         return [c for session in self.sessions for c in session.criteria]
+
+    @property
+    def sha256(self) -> str:
+        """Return the 12-character digest of the resolved rubric used in run provenance."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:12]
 
     @property
     def negated_ids(self) -> frozenset[str]:

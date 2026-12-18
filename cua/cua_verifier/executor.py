@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 import shutil
@@ -376,9 +375,7 @@ async def run_cua(
     cfg = policy or Policy()
     traces_dir = out_dir / "cua_traces"
     traces_dir.mkdir(parents=True, exist_ok=True)
-    rubric_sha = hashlib.sha256(rubric.model_dump_json().encode("utf-8")).hexdigest()[
-        :12
-    ]
+    rubric_sha = rubric.sha256
 
     all_verdicts: list[CriterionVerdict] = []
     all_sessions: list[SessionEvidence] = []

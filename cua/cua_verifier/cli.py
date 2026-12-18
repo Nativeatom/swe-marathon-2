@@ -23,6 +23,7 @@ from cua_verifier.judge import MultimodalJudge, rejudge_run
 from cua_verifier.schema import lint_rubric, load_rubric
 from cua_verifier.session import BashPolicy
 from cua_verifier.target import AppTarget
+from cua_verifier.validate import validate_controls
 
 
 def _parse_params(raw: str | None) -> dict[str, Any]:
@@ -238,27 +239,65 @@ def _cmd_lint(args: argparse.Namespace) -> int:
     return 0 if not errors else 1
 
 
+def _check_qa_output(path: Path | None) -> None:
+    """Reject existing files and reserved run outputs before starting a QA job."""
+    if path is None:
+        return
+    if path.exists() or path.is_symlink():
+        raise ValueError(f"Output already exists: {path}")
+    if path.name == "reward-details.json":
+        raise ValueError("Use a separate filename for the QA report")
+
+
+def _emit_qa_report(payload: str, path: Path | None) -> None:
+    """Print report JSON and optionally create a new file, preserving concurrent writes."""
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as output:
+            output.write(payload + "\n")
+    print(payload)
+
+
 async def _cmd_audit(args: argparse.Namespace) -> int:
-    params = _parse_params(args.params) if args.params else None
+    """Write the audit JSON and distinguish incomplete reviews from high findings."""
     try:
+        _check_qa_output(args.out)
+        params = _parse_params(args.params) if args.params else None
         report = await audit_rubric(
             Path(args.instruction),
             Path(args.rubric),
             model=args.model,
             context_path=Path(args.context_file) if args.context_file else None,
             params=params,
+            coverage_path=Path(args.coverage_file) if args.coverage_file else None,
             task_root=Path(args.task_root) if args.task_root else None,
         )
-    except (FileNotFoundError, ValueError, TypeError, RuntimeError) as exc:
+        _emit_qa_report(report.model_dump_json(indent=2), args.out)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
         print(f"CUA audit error: {exc}", file=sys.stderr)
         return 2
-    payload = report.model_dump_json(indent=2) + "\n"
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(payload, encoding="utf-8")
-    print(payload, end="")
+    if report.blocked_count:
+        return 2
     return 0 if report.passed else 1
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    """Compare saved results and print the QA report, optionally saving a copy."""
+    try:
+        _check_qa_output(args.out)
+        report = validate_controls(
+            args.manifest,
+            args.runs_dir,
+            rubric=args.rubric,
+            context_file=args.context_file,
+            case_ids=args.case,
+            review=args.review,
+        )
+        _emit_qa_report(report.model_dump_json(indent=2), args.out)
+        return report.exit_code
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"CUA validation error: {exc}", file=sys.stderr)
+        return 2
 
 
 def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> None:
@@ -484,6 +523,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional shared CUA session context file (--context-file used by run)",
     )
     audit_p.add_argument(
+        "--coverage-file",
+        help="Workflow inventory, coverage notes or test source sent only to the final audit call",
+    )
+    audit_p.add_argument(
         "--params",
         help="Optional JSON string or file for {P:name} placeholders (validates all keys exist)",
     )
@@ -496,7 +539,34 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Pydantic AI model string for the auditor",
     )
-    audit_p.add_argument("--out", help="Optional output path for AuditReport JSON")
+    audit_p.add_argument("--out", type=Path, help="Also save JSON at a new path")
+
+    validate_p = sub.add_parser(
+        "validate",
+        help="Check private control labels against saved CUA runs.",
+    )
+    validate_p.add_argument(
+        "--manifest", type=Path, required=True, help="Private control JSON"
+    )
+    validate_p.add_argument(
+        "--runs-dir",
+        type=Path,
+        required=True,
+        help="Parent of CASE/reward-details.json",
+    )
+    validate_p.add_argument(
+        "--rubric", type=Path, help="Session TOML file or directory used for grading"
+    )
+    validate_p.add_argument(
+        "--context-file", type=Path, help="Shared context used for grading"
+    )
+    validate_p.add_argument(
+        "--case", action="append", help="Limit validation to this case ID (repeatable)"
+    )
+    validate_p.add_argument(
+        "--review", type=Path, help="Independent diagnoses for saved runs"
+    )
+    validate_p.add_argument("--out", type=Path, help="Also save JSON at a new path")
 
     return parser
 
@@ -523,6 +593,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_lint(args)
     if args.command == "audit":
         return asyncio.run(_cmd_audit(args))
+    if args.command == "validate":
+        return _cmd_validate(args)
     return 1
 
 

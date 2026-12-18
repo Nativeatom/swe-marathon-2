@@ -299,8 +299,10 @@ boundary acceptable. Keep the assessment author-only.
 
 - Use [local-qa](skills/local-qa/SKILL.md) before uploading a task version, or when
   the author asks for a local pre-trial review or an attack on a grader.
-- Use [cua-audit](skills/cua-audit/SKILL.md) when writing, editing, or reviewing
-  CUA TOML rubrics against `instruction.md` before uploading a task version.
+- Start with [cua-qa](skills/cua-qa/SKILL.md) to discover reference workflows
+  before writing a computer-use verifier. Use the same skill to audit coverage,
+  challenge the checks and validate grades. Include the offline review in
+  pre-trial QA for CUA tasks.
 - Use [multi-turn-task-structure](skills/multi-turn-task-structure/SKILL.md) when organizing
   environments, step inputs, verifier and oracle files, or their Python entry points.
 - Use [instruction-writing](skills/instruction-writing/SKILL.md) when drafting or

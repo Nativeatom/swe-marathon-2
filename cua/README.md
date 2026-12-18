@@ -148,7 +148,13 @@ uv run --project cua cua-verify rejudge \
   --judge-samples 3
 ```
 
+By default, rejudge selects again from the available files. That can change
+the evidence when an archive omits some of the original frames.
+
 ## Linting and pre-trial rubric audit
+
+Before writing a rubric, [map the reference workflows](../resources/skills/cua-qa/references/discover.md).
+Keep the [review artifacts](QA.md#review-artifacts) outside the task bundle.
 
 Statically check rubric TOML syntax, schema, and `{P:...}` placeholders with `cua-verify lint`:
 
@@ -158,7 +164,17 @@ uv run --project cua cua-verify lint \
   --context-file tasks/.../tests/cua/context.md
 ```
 
-Check that the criteria in `sessions/*.toml` (plus any shared `--context-file`) match `instruction.md` before uploading a task. `cua-verify audit` runs the same static lint first, then checks each session TOML against `instruction.md` and checks across all sessions for UI requirements left uncovered, emitting Oddish `ActionItem`-compatible JSON findings:
+`cua-verify audit` reviews the verifier design before a trial. It runs lint,
+then makes one model call per session and one final call across all sessions.
+It launches no app and assigns no reward.
+
+- For each criterion, the reviewer checks whether a valid implementation could
+  fail and whether the workflow exposes a plausible bug. For example, one
+  screenshot after pressing Stop cannot show that playback advanced.
+- The final review uses the full session files, including levels and weights,
+  to check workflow coverage, partial credit and dependencies. Optionally pass
+  `--coverage-file <path>` to send `workflows.md`, deterministic tests or
+  coverage notes to this call. Without it, coverage claims concern CUA alone.
 
 ```bash
 uv run --project cua cua-verify audit \
@@ -168,11 +184,36 @@ uv run --project cua cua-verify audit \
   --model <provider:model>
 ```
 
-Exit codes for `audit`: `0` when no `high` findings exist, `1` when one or more `high` findings exist, `2` on invalid input or API error. To run the same review inside a local coding-agent session without a separate provider API key, use [`resources/skills/cua-audit/SKILL.md`](../resources/skills/cua-audit/SKILL.md).
+Both `audit` and `validate` print JSON. Use `--out` with a new path to save a copy.
+Neither command overwrites a file or writes to `reward-details.json`.
+
+The audit report includes local `findings` with [Oddish checklist codes](QA.md#oddish-review) and a
+`checks` list. Each check records the aspect, criterion ID (null for the final
+review), reason and status. A `reviewed` check found no defect. A `finding`
+links to a defect. A `blocked` check names missing information. Coverage can
+be `not_applicable` if there are no interactive requirements.
+
+A completed audit exits with `0` if there are no high findings and `1` otherwise.
+Blocked checks produce a report with `passed=false` and exit `2`. Invalid inputs,
+provider errors or invalid replies after retries also exit `2`. For a review in
+a local coding-agent session without a separate provider key, use the
+[local audit checklist](../resources/skills/cua-qa/references/audit.md).
+
+## Testing on working and broken builds
+
+Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md) to pick workflows
+and [challenge the checks](../resources/skills/cua-qa/references/challenge.md).
+For example, can the grader tell a saved edit from a success message followed
+by lost data on reload? Then use `cua-verify validate`
+to compare normal verifier reports with private expectations. An expected
+failure stays open until a reviewer checks why it failed.
+
+The [validation guide](QA.md) includes a Chromium example that runs without
+model credentials and shows how to record an independent review.
 
 ## Development
 
 ```bash
 uv sync --project cua
-PYDANTIC_AI_NO_BANNER=1 uv run --project cua pytest -v cua/tests/test_runtime.py
+PYDANTIC_AI_NO_BANNER=1 uv run --project cua pytest -v cua/tests/
 ```

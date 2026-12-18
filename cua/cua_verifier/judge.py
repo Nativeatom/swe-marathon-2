@@ -548,9 +548,7 @@ async def rejudge_run(
                     )
                 )
 
-    rubric_sha = hashlib.sha256(rubric.model_dump_json().encode("utf-8")).hexdigest()[
-        :12
-    ]
+    rubric_sha = rubric.sha256
     return CuaReport(
         backend="rejudge",
         explorer_model="saved",

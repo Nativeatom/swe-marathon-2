@@ -2,6 +2,7 @@
 
 from cua_verifier.audit import (
     DEFAULT_AUDIT_PROMPT,
+    AuditCheck,
     AuditFinding,
     AuditReport,
     audit_rubric,
@@ -48,15 +49,18 @@ from cua_verifier.session import (
     run_guarded_bash,
 )
 from cua_verifier.target import AppTarget, TargetResetError
+from cua_verifier.validate import ControlManifest, ValidationReport, validate_controls
 
 __all__ = [
     "DEFAULT_AUDIT_PROMPT",
     "AppTarget",
+    "AuditCheck",
     "AuditFinding",
     "AuditReport",
     "BashPolicy",
     "BrowserSession",
     "ComputerSession",
+    "ControlManifest",
     "Criterion",
     "CriterionVerdict",
     "CuaExplorer",
@@ -74,6 +78,7 @@ __all__ = [
     "StepRecord",
     "TargetResetError",
     "TokenUsage",
+    "ValidationReport",
     "aggregate_verdicts",
     "audit_rubric",
     "build_judge_payload",
@@ -86,5 +91,6 @@ __all__ = [
     "run_guarded_bash",
     "select_shots_for_criterion",
     "status_from_score",
+    "validate_controls",
     "write_reward_outputs",
 ]
