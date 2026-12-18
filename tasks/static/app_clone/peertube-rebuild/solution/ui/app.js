@@ -9,6 +9,10 @@ const state = {
   following: [],
   liveId: null,
   selected: null,
+  videoInteractions: null,
+  videoInteractionRequest: 0,
+  videoReply: null,
+  videoInteractionBusy: false,
   privateObjectUrl: null,
   authMode: "login",
   refreshTimer: null,
@@ -240,10 +244,132 @@ function clearPrivateObject() {
   element("player").load();
 }
 
+/** Reset the comment composer and selected reply when changing videos or accounts. */
+function resetVideoReply() {
+  state.videoReply = null;
+  element("videoReplyTarget").hidden = true;
+  element("videoCommentForm").reset();
+}
+
+/** Render controls and flat comment threads using only safe text nodes. */
+function renderVideoInteractions(result) {
+  state.videoInteractions = result;
+  const signedIn = Boolean(state.user);
+  for (const [id, rating, label, count] of [
+    ["videoUpvoteButton", "like", "↑ Upvote", result.upvotes],
+    ["videoDownvoteButton", "dislike", "↓ Downvote", result.downvotes],
+  ]) {
+    const button = element(id);
+    button.textContent = label + " · " + count;
+    button.setAttribute("aria-pressed", String(result.rating === rating));
+    button.disabled = !signedIn || state.videoInteractionBusy;
+  }
+  element("videoSignInHint").hidden = signedIn;
+  element("videoCommentForm").hidden = !signedIn;
+  element("videoCommentHeading").textContent = result.comments.length + (result.comments.length === 1 ? " Comment" : " Comments");
+  const list = element("videoComments");
+  list.replaceChildren();
+  if (!result.comments.length) list.append(node("p", "No comments yet.", "muted"));
+  const replies = new Map();
+  for (const comment of result.comments) {
+    if (comment.parent_id !== null) {
+      if (!replies.has(comment.parent_id)) replies.set(comment.parent_id, []);
+      replies.get(comment.parent_id).push(comment);
+    }
+  }
+  function commentRow(comment) {
+    const row = node("article", "", "video-comment" + (comment.parent_id === null ? "" : " reply"));
+    row.dataset.commentId = comment.id;
+    const heading = node("div", "", "video-comment-header");
+    heading.append(node("strong", "@" + comment.username), node("small", new Date(comment.created_at * 1000).toLocaleString()));
+    const actions = node("div", "", "video-comment-actions");
+    if (signedIn) {
+      const reply = node("button", "Reply", "text-button");
+      reply.addEventListener("click", () => {
+        state.videoReply = comment.parent_id ?? comment.id;
+        element("videoReplyLabel").textContent = "Replying to @" + comment.username;
+        element("videoReplyTarget").hidden = false;
+        element("videoCommentText").focus();
+      });
+      actions.append(reply);
+    }
+    if (comment.can_delete) {
+      const remove = node("button", "Delete comment", "text-button");
+      remove.addEventListener("click", () => {
+        if (confirm("Delete this comment and its replies?")) changeVideoInteraction("/comments/" + comment.id, {method: "DELETE"});
+      });
+      actions.append(remove);
+    }
+    row.append(heading, node("p", comment.body), actions);
+    return row;
+  }
+  for (const comment of result.comments.filter(comment => comment.parent_id === null)) {
+    list.append(commentRow(comment));
+    for (const reply of replies.get(comment.id) || []) list.append(commentRow(reply));
+  }
+  if (state.videoReply !== null && !result.comments.some(comment => comment.id === state.videoReply)) resetVideoReply();
+}
+
+/** Refresh the selected video's comments and rating without interrupting playback. */
+async function refreshVideoInteractions() {
+  const id = state.selected?.id;
+  if (state.selected?.status !== "ready") return;
+  const token = state.token;
+  const request = ++state.videoInteractionRequest;
+  try {
+    const result = await api("/api/videos/" + id + "/interactions");
+    if (request !== state.videoInteractionRequest || id !== state.selected?.id || token !== state.token) return;
+    if (JSON.stringify(result) !== JSON.stringify(state.videoInteractions)) renderVideoInteractions(result);
+    element("videoInteractionStatus").textContent = "";
+  } catch (error) {
+    if (request !== state.videoInteractionRequest || id !== state.selected?.id || token !== state.token) return;
+    state.videoInteractions = null;
+    element("videoComments").replaceChildren();
+    element("videoUpvoteButton").disabled = true;
+    element("videoDownvoteButton").disabled = true;
+    element("videoCommentForm").hidden = true;
+    element("videoInteractionStatus").textContent = "Unable to load interactions: " + error.message;
+  }
+}
+
+/** Apply a mutation as the current account and refresh the shared result. */
+async function changeVideoInteraction(suffix, options, clearComposer = false) {
+  if (!state.user || !state.selected || state.videoInteractionBusy) return;
+  const id = state.selected.id, token = state.token;
+  state.videoInteractionBusy = true;
+  state.videoInteractionRequest++;
+  element("videoUpvoteButton").disabled = true;
+  element("videoDownvoteButton").disabled = true;
+  element("postVideoComment").disabled = true;
+  try {
+    await api("/api/videos/" + id + suffix, options);
+    if (id === state.selected?.id && token === state.token && clearComposer) resetVideoReply();
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    state.videoInteractionBusy = false;
+    element("postVideoComment").disabled = false;
+    state.videoInteractions = null;
+    await refreshVideoInteractions();
+  }
+}
+
 /** Render playback, status, metadata, and owner actions for one video record. @param {object} video @returns {void} */
 function renderVideo(video) {
   clearPrivateObject();
   state.selected = video;
+  state.videoInteractions = null;
+  state.videoInteractionRequest++;
+  resetVideoReply();
+  element("videoComments").replaceChildren();
+  element("videoUpvoteButton").disabled = true;
+  element("videoDownvoteButton").disabled = true;
+  element("videoUpvoteButton").setAttribute("aria-pressed", "false");
+  element("videoDownvoteButton").setAttribute("aria-pressed", "false");
+  element("videoUpvoteButton").textContent = "↑ Upvote";
+  element("videoDownvoteButton").textContent = "↓ Downvote";
+  element("videoCommentForm").hidden = true;
+  element("videoInteractionStatus").textContent = "Loading interactions…";
   element("watchTitle").textContent = video.title;
   element("watchMeta").textContent = `ID ${video.id} · ${video.status} · ${video.privacy}`;
   const details = element("videoDetails");
@@ -251,6 +377,8 @@ function renderVideo(video) {
   const entries = [["Status", video.status], ["Visibility", video.privacy], ["Channel ID", video.channel_id], ["Duration", duration(video.metadata?.duration)], ["Dimensions", video.metadata?.width ? `${video.metadata.width} × ${video.metadata.height}` : "—"], ["Source codec", video.metadata?.video_codec || "—"]];
   for (const [label, value] of entries) details.append(node("dt", label), node("dd", String(value)));
   const ready = video.status === "ready";
+  element("videoInteractions").hidden = !ready;
+  if (ready) refreshVideoInteractions();
   const privateVideo = video.privacy === "private";
   element("playerMessage").hidden = ready && !privateVideo;
   element("playerMessage").textContent = ready ? "Private video. Use the button below to load the media." : `Video status: ${video.status}${video.error ? ` · ${video.error}` : ""}`;
@@ -343,6 +471,12 @@ async function submitAuth(event) {
     await refreshFollowing();
     if (state.channel) await loadChannel(state.channel.id);
     if (state.liveId !== null) await restartLive();
+    else if (!element("watchView").hidden && state.selected) {
+      element("videoOwnerTools").hidden = state.selected.owner_id !== state.user.id;
+      resetVideoReply();
+      state.videoInteractions = null;
+      await refreshVideoInteractions();
+    }
     notice(`Signed in as ${state.user.username}`);
   } catch (error) { notice(`Account action failed: ${error.message}`, true); }
 }
@@ -387,6 +521,22 @@ async function initialize() {
   element("backButton").addEventListener("click", () => showView("browse"));
   element("copyVideoId").addEventListener("click", async () => { if (state.selected) { await navigator.clipboard.writeText(state.selected.id); notice("Video ID copied"); } });
   element("privateLoadButton").addEventListener("click", loadPrivateVideo);
+  element("refreshVideoComments").addEventListener("click", refreshVideoInteractions);
+  element("cancelVideoReply").addEventListener("click", resetVideoReply);
+  for (const [id, rating] of [["videoUpvoteButton", "like"], ["videoDownvoteButton", "dislike"]]) {
+    element(id).addEventListener("click", () => {
+      if (!state.videoInteractions) return;
+      const options = state.videoInteractions.rating === rating ? {method: "DELETE"} :
+        {method: "PUT", body: JSON.stringify({rating})};
+      changeVideoInteraction("/rate", options);
+    });
+  }
+  element("videoCommentForm").addEventListener("submit", event => {
+    event.preventDefault();
+    const body = {text: element("videoCommentText").value};
+    if (state.videoReply !== null) body.parent_id = state.videoReply;
+    changeVideoInteraction("/comments", {method: "POST", body: JSON.stringify(body)}, true);
+  });
   element("authButton").addEventListener("click", () => { if (state.user) logout(); else element("authDialog").showModal(); });
   element("closeAuth").addEventListener("click", () => element("authDialog").close());
   element("loginTab").addEventListener("click", () => authMode("login"));
@@ -408,7 +558,21 @@ async function initialize() {
   setupLiveUI();
   const livePath = location.pathname.match(/^\/live\/([1-9][0-9]*)$/);
   if (livePath) await openLive(Number(livePath[1]));
-  state.refreshTimer = setInterval(async () => { if (!state.channel || document.hidden) return; try { if (!element("browseView").hidden) await refreshVideos(); if (!element("livesView").hidden) await refreshLives(); if (state.selected && !["ready", "failed"].includes(state.selected.status)) { const video = await api(`/api/videos/${state.selected.id}`); if (video.status !== state.selected.status) renderVideo(video); } } catch { /* Manual refresh remains available. */ } }, 5000);
+  state.refreshTimer = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      if (state.channel && !element("browseView").hidden) await refreshVideos();
+      if (state.channel && !element("livesView").hidden) await refreshLives();
+      if (state.selected && !element("watchView").hidden) {
+        if (state.selected.status === "ready" && !state.videoInteractionBusy) await refreshVideoInteractions();
+        else if (!["ready", "failed"].includes(state.selected.status)) {
+          const id = state.selected.id;
+          const video = await api("/api/videos/" + id);
+          if (state.selected.id === id && video.status !== state.selected.status) renderVideo(video);
+        }
+      }
+    } catch { /* Manual refresh remains available. */ }
+  }, 5000);
 }
 
 initialize().catch(error => notice(`Unable to initialize interface: ${error.message}`, true));

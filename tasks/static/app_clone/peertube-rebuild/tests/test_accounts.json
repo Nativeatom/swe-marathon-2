@@ -1,10 +1,30 @@
 {
   "purpose": "Local development test accounts only",
   "accounts": [
-    {"username": "Alice", "password": "AliceWatchVideo", "scenario": "Video uploader and channel owner"},
-    {"username": "bob", "password": "BobWatchVideo", "scenario": "Viewer and follower"},
-    {"username": "Josh", "password": "JoshWatchVideo", "scenario": "Independent test user"},
-    {"username": "Michael", "password": "MichaelWatchVideo", "scenario": "Independent test user"},
-    {"username": "Diana", "password": "DianaWatchVideo", "scenario": "Independent test user"}
+    {
+      "username": "Alice",
+      "password": "AliceLocal2026!",
+      "scenario": "Video uploader and channel owner"
+    },
+    {
+      "username": "bob",
+      "password": "BobLocal2026!",
+      "scenario": "Viewer and follower"
+    },
+    {
+      "username": "Josh",
+      "password": "JoshLocal2026!",
+      "scenario": "Independent test user"
+    },
+    {
+      "username": "Michael",
+      "password": "MichaelLocal2026!",
+      "scenario": "Independent test user"
+    },
+    {
+      "username": "Diana",
+      "password": "DianaLocal2026!",
+      "scenario": "Independent test user"
+    }
   ]
 }

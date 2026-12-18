@@ -53,7 +53,23 @@
 
         <section id="watchView" class="view" hidden>
           <button id="backButton" class="text-button">← Back to browse</button>
-          <div class="watch-layout"><div><div class="player-shell"><video id="player" controls preload="metadata" playsinline></video><div id="playerMessage" class="player-message" hidden></div></div><h1 id="watchTitle" class="watch-title">Video</h1><div id="watchMeta" class="watch-meta"></div><div class="watch-actions"><button id="copyVideoId" class="button subtle">Copy video ID</button><a id="nativeWatchLink" class="button subtle" target="_blank" rel="noopener">Open native player ↗</a><button id="privateLoadButton" class="button subtle" hidden>Load private video</button></div><div id="privateHelp" class="helper" hidden>Private playback uses your session token and loads the media into browser memory. Use small files for this test.</div></div><aside class="watch-side card"><div class="eyebrow">Video details</div><dl id="videoDetails"></dl><div id="videoOwnerTools" hidden><h3>Manage video</h3><form id="videoEditForm"><label for="videoTitleEdit">Title</label><input id="videoTitleEdit" required maxlength="200"><label for="videoPrivacyEdit">Visibility</label><select id="videoPrivacyEdit"><option value="public">Public</option><option value="private">Private</option></select><button class="button dark full">Save changes</button></form><button id="deleteVideoButton" class="button danger full">Delete video</button></div></aside></div>
+          <div class="watch-layout"><div><div class="player-shell"><video id="player" controls preload="metadata" playsinline></video><div id="playerMessage" class="player-message" hidden></div></div><h1 id="watchTitle" class="watch-title">Video</h1><div id="watchMeta" class="watch-meta"></div><div class="watch-actions"><button id="copyVideoId" class="button subtle">Copy video ID</button><a id="nativeWatchLink" class="button subtle" target="_blank" rel="noopener">Open native player ↗</a><button id="privateLoadButton" class="button subtle" hidden>Load private video</button></div><div id="privateHelp" class="helper" hidden>Private playback uses your session token and loads the media into browser memory. Use small files for this test.</div>
+              <section id="videoInteractions" class="card video-interactions" hidden>
+                <div class="watch-actions rating-row">
+                  <button id="videoUpvoteButton" class="button subtle" aria-pressed="false" disabled>↑ Upvote · 0</button>
+                  <button id="videoDownvoteButton" class="button subtle" aria-pressed="false" disabled>↓ Downvote · 0</button>
+                </div>
+                <div class="section-heading"><h2 id="videoCommentHeading">Comments</h2><button id="refreshVideoComments" class="button subtle">Refresh</button></div>
+                <p id="videoInteractionStatus" class="helper" role="status"></p>
+                <p id="videoSignInHint" class="helper">Sign in to comment or vote.</p>
+                <form id="videoCommentForm" hidden>
+                  <div id="videoReplyTarget" class="reply-target" hidden><span id="videoReplyLabel"></span><button id="cancelVideoReply" type="button" class="text-button">Cancel reply</button></div>
+                  <label for="videoCommentText">Leave a comment</label>
+                  <textarea id="videoCommentText" maxlength="1000" rows="3" required></textarea>
+                  <button id="postVideoComment" class="button primary">Post comment</button>
+                </form>
+                <div id="videoComments" class="video-comments" aria-live="polite"></div>
+              </section></div><aside class="watch-side card"><div class="eyebrow">Video details</div><dl id="videoDetails"></dl><div id="videoOwnerTools" hidden><h3>Manage video</h3><form id="videoEditForm"><label for="videoTitleEdit">Title</label><input id="videoTitleEdit" required maxlength="200"><label for="videoPrivacyEdit">Visibility</label><select id="videoPrivacyEdit"><option value="public">Public</option><option value="private">Private</option></select><button class="button dark full">Save changes</button></form><button id="deleteVideoButton" class="button danger full">Delete video</button></div></aside></div>
         </section>
 
         <section id="channelView" class="view" hidden>

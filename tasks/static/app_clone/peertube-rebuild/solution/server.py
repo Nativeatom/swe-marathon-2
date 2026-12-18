@@ -147,6 +147,74 @@ def can_view(db: sqlite3.Connection,row: sqlite3.Row,token: str) -> bool:
     return bool(user and owner and user['user_id']==owner['owner_id'])
 
 
+def video_interactions(db: sqlite3.Connection, method: str, path: str, body: dict, token: str) -> tuple | None:
+    """Manage comments and one rating per account on a visible ready video."""
+    match = re.fullmatch(r'/api/videos/([a-f0-9]{32})/(interactions|comments(?:/([1-9][0-9]{0,17}))?|rate)', path)
+    if not match:
+        return None
+    video_id, action, comment_id = match.groups()
+    if method != 'GET':
+        # Serialize visibility/ownership checks with mutations, including deletion.
+        db.execute('BEGIN IMMEDIATE')
+    else:
+        db.execute('BEGIN')
+    video = db.execute('SELECT videos.*, channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?', (video_id,)).fetchone()
+    if not video or not can_view(db, video, token) or video['status'] != 'ready':
+        raise Failure(404, 'Video not found')
+    user_id = authenticated(db, token) if token or method != 'GET' else None
+
+    if action == 'interactions' and method == 'GET':
+        comments = db.execute('''SELECT video_comments.id, video_comments.user_id, users.username,
+            video_comments.parent_id, video_comments.body, video_comments.created_at
+            FROM video_comments JOIN users ON users.id=video_comments.user_id
+            WHERE video_id=? ORDER BY video_comments.id''', (video_id,)).fetchall()
+        ratings = {row['rating']: row['count'] for row in db.execute(
+            'SELECT rating, COUNT(*) AS count FROM video_ratings WHERE video_id=? GROUP BY rating', (video_id,))}
+        own = db.execute('SELECT rating FROM video_ratings WHERE video_id=? AND user_id=?', (video_id, user_id)).fetchone()
+        return 200, {'comments': [dict(row) | {'can_delete': user_id in (row['user_id'], video['owner_id'])} for row in comments],
+                     'upvotes': ratings.get('like', 0), 'downvotes': ratings.get('dislike', 0),
+                     'rating': own['rating'] if own else None}
+    if action == 'comments' and method == 'POST':
+        if set(body) not in ({'text'}, {'text', 'parent_id'}) or not isinstance(body['text'], str):
+            raise Failure(400, 'Invalid comment fields')
+        text = body['text'].strip()
+        if not text or len(text) > 1000:
+            raise Failure(400, 'Comment must contain 1–1000 characters')
+        parent_id = body.get('parent_id')
+        if 'parent_id' in body and (type(parent_id) is not int or not 0 < parent_id < 10**18):
+            raise Failure(400, 'Invalid parent comment')
+        if parent_id is not None and not db.execute(
+            'SELECT id FROM video_comments WHERE id=? AND video_id=? AND parent_id IS NULL', (parent_id, video_id)).fetchone():
+            raise Failure(404, 'Comment thread not found')
+        created_at = time.time()
+        cursor = db.execute('INSERT INTO video_comments(video_id,user_id,parent_id,body,created_at) VALUES(?,?,?,?,?)',
+                            (video_id, user_id, parent_id, text, created_at))
+        username = db.execute('SELECT username FROM users WHERE id=?', (user_id,)).fetchone()['username']
+        return 201, {'id': cursor.lastrowid, 'user_id': user_id, 'username': username, 'parent_id': parent_id,
+                     'body': text, 'created_at': created_at, 'can_delete': True}
+    if comment_id and method == 'DELETE':
+        fields(body, set())
+        comment = db.execute('SELECT user_id FROM video_comments WHERE id=? AND video_id=?', (int(comment_id), video_id)).fetchone()
+        if not comment:
+            raise Failure(404, 'Comment not found')
+        if user_id not in (comment['user_id'], video['owner_id']):
+            raise Failure(403, 'Comment author or video owner required')
+        db.execute('DELETE FROM video_comments WHERE id=?', (int(comment_id),))
+        return 204, {}
+    if action == 'rate' and method == 'PUT':
+        fields(body, {'rating'})
+        if body['rating'] not in ('like', 'dislike'):
+            raise Failure(400, 'Invalid rating')
+        db.execute('''INSERT INTO video_ratings(video_id,user_id,rating) VALUES(?,?,?)
+            ON CONFLICT(video_id,user_id) DO UPDATE SET rating=excluded.rating''', (video_id, user_id, body['rating']))
+        return 204, {}
+    if action == 'rate' and method == 'DELETE':
+        fields(body, set())
+        db.execute('DELETE FROM video_ratings WHERE video_id=? AND user_id=?', (video_id, user_id))
+        return 204, {}
+    raise Failure(404, 'Not found')
+
+
 def watch_page(video: dict,ready: bool) -> str:
     """Render a browser-native HTML5 player and visible video metadata."""
     title=html.escape(video['title'])
@@ -175,6 +243,9 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated)
     if live_result is not None:
         return live_result
+    interaction_result = video_interactions(db, method, path, body, token)
+    if interaction_result is not None:
+        return interaction_result
     watch = re.fullmatch(r'/videos/([a-f0-9]{32})',path)
     if watch and method=='GET':
         row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(watch[1],)).fetchone()
@@ -279,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
         token = auth[7:] if auth.startswith('Bearer ') else ''
         with sqlite3.connect(self.server.db_path, timeout=20) as db:
             db.row_factory = sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
             extra = extended(db,self.command,self.path,body,token,self.server)
             return extra if extra is not None else dispatch(db,self.command,self.path,body,token)
 
@@ -409,6 +481,20 @@ if __name__ == '__main__':
         CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY,name TEXT NOT NULL,owner_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS subscriptions(user_id INTEGER NOT NULL REFERENCES users(id),channel_id INTEGER NOT NULL REFERENCES channels(id),PRIMARY KEY(user_id,channel_id));''')
     initialize(args.db)
+    with sqlite3.connect(args.db) as db:
+        db.executescript("""CREATE TABLE IF NOT EXISTS video_comments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            parent_id INTEGER REFERENCES video_comments(id) ON DELETE CASCADE,
+            body TEXT NOT NULL, created_at REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS video_comments_video ON video_comments(video_id,id);
+        CREATE INDEX IF NOT EXISTS video_comments_parent ON video_comments(parent_id);
+        CREATE TABLE IF NOT EXISTS video_ratings(
+            video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            rating TEXT NOT NULL CHECK (rating IN ('like','dislike')),
+            PRIMARY KEY(video_id,user_id));""")
     live.initialize(args.db)
     server = ThreadingHTTPServer(('127.0.0.1',args.port), Handler)
     server.db_path = args.db
