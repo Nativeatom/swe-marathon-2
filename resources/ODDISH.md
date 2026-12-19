@@ -55,9 +55,9 @@ findings into its review of eligible agent trials. See `references/qa-contract.m
 beside the installed skill. Hosted analysis runs in its own sandbox. It
 doesn't launch the submitted app for [interactive CUA QA](skills/cua-qa/SKILL.md#interactive-post-trial-qa).
 
-For each CUA submission, review the running build first. Then compare your
-observations with `oddish qa findings <task_id> --json` and check the version.
-Use `oddish status <trial_id> --json` for the full classification and evidence.
+Use `oddish qa findings <task_id> --json` and `oddish status <trial_id> --json`
+to guide interactive probes. Match the findings to the task version. Check
+the running build even when the submission earned full credit.
 
 Keep preflight results, Oddish QA verdicts, trial rewards, and artifact review
 separate in the author notes and PR. Tie them to the task revision or bundle hash.

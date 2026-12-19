@@ -6,7 +6,7 @@ description: Design or audit computer-use (CUA) checks, test submissions interac
 # Review a CUA verifier
 
 Use the pre-trial audit for task design and local QA. For post-trial QA,
-exercise every runnable submission before comparing grades. Work on one
+exercise every runnable submission, including full-credit runs. Work on one
 task version and identify local edits.
 
 ## Pre-trial audit
@@ -46,33 +46,32 @@ directory for coverage and read low-tier findings even on exit 0.
 
 ## Interactive post-trial QA
 
-Review every submission, including full-credit runs. Start from the public
-brief and the reference where relevant. Leave the rubric, reward, QA findings
-and original trace closed until you've recorded your observations. If you've
-already seen them, disclose that.
+Use the full task and trial context from the start. Read the grade, Judge
+reasoning, trace and [Oddish findings](../../ODDISH.md#trial-evidence) alongside
+the rubric, tests, labeled cases, generators and source for the submission
+and reference when available. Judge correctness against the brief and the
+reference behavior it requires.
 
 Launch the unchanged trial build in a fresh, isolated environment with its
 declared inputs. If launch fails or only a trace survives, record the blocker.
 You can still investigate the grade, but the interactive review is incomplete.
 
-1. Walk through the important workflows. Verify their effects by reopening
-   saved work, inspecting an export or using the result in the next operation.
-2. Try to break a workflow that appears to work. Change one valid input near
-   a boundary, repeat the action with different data or use another allowed
-   route. For example, export two distinct meshes and check whether the
-   second file still contains the first mesh.
-3. Record the input, expected effect, observed result and evidence. Reproduce
-   surprising behavior from fresh state. Check the same steps on the reference
-   where the brief delegates behavior to it.
+Walk through the important workflows. Use what you read to choose probes.
+
+- **Missing coverage.** Trace required operations to assertions. Try a step
+  the tests skip, such as reopening an export or using it in another workflow.
+- **Brittle checks.** Try a valid alternative the grader might reject. Vary
+  an input near a boundary or use a different route to the same result.
+- **Unearned credit.** Look for shortcuts that satisfy the check while the
+  required effect is missing. If the test checks only that an export exists,
+  export two different meshes to the same path. Does the file still contain
+  the first mesh?
+
+Reproduce surprises from fresh state. Record the input, expected effect,
+observed result and evidence. Run the actual check on the new case where
+possible. If you only tested the app, leave the verifier's response unverified.
 
 ## Review trial evidence
-
-Now compare your observations with the rubric, deterministic tests, actual
-grade and [Oddish findings](../../ODDISH.md#trial-evidence). If an important
-requirement has no clear check, try it in the app. If a check looks weak,
-reproduce the original scenario and vary one thing it might miss. Where
-possible, run the actual check on that case in isolation. If you only
-tested the app, leave the verifier's response to the new case unverified.
 
 1. Did the Explorer reach the behavior? Check the actions in `evidence.json`
    for a blocked step or an earlier failure.
@@ -108,7 +107,7 @@ path. Add only new evidence. Local `check_code` maps to Oddish
 `taxonomy_check_id`. Oddish assigns the hosted verdict.
 
 For repeated comparisons, [validate saved runs](../../../cua/README.md#validate-saved-runs)
-against trusted labels. Check whether either model could read the labels or
-variant names before treating a run as blind. Reserve F1 for a fixed
+against trusted labels. For blind calibration, keep labels and revealing
+variant names out of the Explorer and Judge inputs. Reserve F1 for a fixed
 calibration set. Before upload, follow the
 [judge calibration and trace requirements](../../requirement.md#llm-judges).
