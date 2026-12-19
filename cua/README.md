@@ -188,7 +188,7 @@ uv run --project cua cua-verify audit \
 Both `audit` and `validate` print JSON. Use `--out` with a new path to save a copy.
 Neither command overwrites a file or writes to `reward-details.json`.
 
-The audit report includes local `findings` with [Oddish checklist codes](../resources/skills/cua-qa/references/audit.md#report-findings) and a
+The audit report includes local `findings` with [Oddish checklist codes](../resources/skills/cua-qa/SKILL.md#report-findings) and a
 `checks` list. Each check records the aspect, criterion ID (null for the final
 review), reason and status. A `reviewed` check found no defect. A `finding`
 links to a defect. A `blocked` check names missing information. Coverage can
@@ -198,7 +198,7 @@ A completed audit exits with `0` if there are no high findings and `1` otherwise
 Blocked checks produce a report with `passed=false` and exit `2`. Invalid inputs,
 provider errors or invalid replies after retries also exit `2`. For a review in
 a local coding-agent session without a separate provider key, use the
-[local audit checklist](../resources/skills/cua-qa/references/audit.md).
+[pre-trial audit](../resources/skills/cua-qa/SKILL.md#pre-trial-audit).
 
 When changing the reviewer, run the [opt-in cases](tests/test_audit_live.py)
 with a configured provider. They compare a sound rubric with three variants
@@ -208,13 +208,34 @@ that omit a form, impose an arbitrary color or accept a stale value.
 CUA_AUDIT_MODEL='<provider:model>' uv run --project cua --frozen pytest -q cua/tests/test_audit_live.py
 ```
 
+## Inspect a trial
+
+For a single grade, [review the trace](../resources/skills/cua-qa/SKILL.md#review-trial-evidence)
+alongside `reward-details.json`. To try this locally, run the
+[example](examples/qa/demo.py) from the repository root. It uses real Chromium
+on loopback and scripted models.
+
+```bash
+uv run --project cua playwright install chromium
+example=cua/examples/qa
+runs="$(mktemp -d)/runs"
+uv run --project cua python "$example/demo.py" "$runs"
+echo "$runs"
+```
+
+Open `cua_traces/settings/run_1/shots/` under both `working/` and `forgetful/`.
+Both indicators turn green in `save-clicked.png`. Only the working one stays
+green in `save-reloaded.png`. Check which screenshots reached the Judge in
+each report's `shots_judged`. The first screenshot alone would miss the bug.
+
 ## Validate saved runs
 
-Compare private [control labels](examples/qa/controls.json) with reports from
-the normal task runner. Each build starts with fresh app state. Keep labels
-outside the app and model inputs. Place each report and its traces under
-`$runs/<case-id>/`. Use a fresh run after changing the build, input, scenario
-or Explorer.
+Use `validate` when you want to repeat a comparison against [known
+expectations](examples/qa/controls.json). Start each build from fresh state.
+Keep labels, revealing variant names and mutation scripts out of the app
+and files or commands accessible to either model. The comparison runs
+after grading and cannot enforce that separation. Place each report and
+its traces under `$runs/<case-id>/` on the reviewer's machine.
 
 ```bash
 uv run --project cua cua-verify validate \
@@ -244,28 +265,22 @@ defect caused the failure.
 | 1 | A grade differed or a reviewer found an unrelated cause. |
 | 2 | Invalid input, incomplete evidence or missing required review. This takes precedence over 1. |
 
-### Try both validation modes
+<details>
+<summary>Optional sign-off using the example above</summary>
 
-The [example](examples/qa/demo.py) uses real Chromium on loopback and scripted
-models. Run it from the repository root without provider credentials.
+Use the saved example runs to try a repeatable check.
 
 ```bash
-uv run --project cua playwright install chromium
-example=cua/examples/qa
-runs="$(mktemp -d)/runs"
 check_controls() {
   uv run --project cua cua-verify validate --manifest "$example/controls.json" \
     --rubric "$example/settings.toml" --runs-dir "$runs" "$@"
 }
-uv run --project cua python "$example/demo.py" "$runs"
 check_controls --out "$runs/check.json"
 ```
 
 Both labels match, so this exits 0. Add `--require-review` for sign-off.
 It exits 2 while an expected non-pass or mismatch still has `needs_review` set.
-Open both builds' `cua_traces/settings/run_1/shots/` folders. Both indicators
-should be green in `save-clicked.png`. Only the working one should stay green
-in `save-reloaded.png`. If so, save this as `$runs/review.json` using the
+If the screenshots confirm the behavior, save this as `$runs/review.json` using the
 forgetful case's `review_key` from `check.json`.
 
 ```json
@@ -285,6 +300,8 @@ Use `inactive`, `unreached` or `unclear` for inconclusive cases and `unrelated`
 for a failure caused by another defect. Only a confirmed mismatch gets a
 `mistake` of `false_pass`, `false_failure` or `grade_disagreement` (partial vs fail).
 Reviews never change grades or make missing evidence count as a match.
+
+</details>
 
 ## Development
 

@@ -50,6 +50,12 @@ from the [v2 requirements](requirement.md#llm-judges). Check that the installed 
 supports the package's task layout and verifier configuration. A rejected
 package or failed infrastructure setup is not an agent result.
 
+When hosted QA is enabled, Oddish audits the task version and carries those
+findings into its review of eligible agent trials. See `references/qa-contract.md`
+beside the installed skill. For a [CUA review](skills/cua-qa/SKILL.md#review-trial-evidence),
+start with `oddish qa findings <task_id> --json` and check the version. Use
+`oddish status <trial_id> --json` for the full trial classification and evidence.
+
 Keep preflight results, Oddish QA verdicts, trial rewards, and artifact review
 separate in the author notes and PR. Tie them to the task revision or bundle hash.
 Record unresolved failures and missing evidence.
