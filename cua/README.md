@@ -136,130 +136,44 @@ output can only come from the tool you name and not from an `echo` appended to i
 - **Clean verdict**: writes `reward-details.json` and `reward.json` (`{"reward": float}`) and exits `0`.
 - **Infra error** (API/rate-limit/browser crash, or turn limit with `--on-turn-limit error`): deletes any stale `reward.json`, writes `reward-details.json` + `cua_error.json`, and exits `2` so the evaluation harness marks the trial invalid rather than scoring `0.0`.
 
-## Offline re-judging
+## Lint a rubric
 
-Re-grade saved trajectories from any task run with a different judge model or vote count without re-running the Explorer:
+Ask Codex to use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md)
+to review a workflow or investigate a trial. For a whole task, start with
+[local QA](../resources/skills/local-qa/SKILL.md). Its first reviewer includes
+CUA checks. Neither review requires a separate model key.
+
+To check the files directly, run this from the repository root.
+
+```bash
+gui=tasks/static/app_clone/gmsh-rebuild/tests/cua
+uv run --project cua --frozen cua-verify lint \
+  --rubric "$gui/sessions" --context-file "$gui/context.md"
+```
+
+Lint uses the runtime parser. It accepts well-formed placeholders for generated
+values. Supply `--params params.json` to check the actual substitutions. Use
+`--json` for counts or diagnostics. Exit 0 means the files passed and 1 means
+invalid input. Lint never opens the app or assesses coverage.
+
+## Rejudge saved evidence
+
+Rejudging calls the configured Judge model again and can incur charges. It
+doesn't run the Explorer. Use the original rubric, parameters and context.
+Extract any trace archive first. Check `shots_judged` because missing frames
+can change the selection.
 
 ```bash
 uv run --project cua cua-verify rejudge \
   --run-dir /path/to/verifier/run \
   --rubric /path/to/rubric.toml \
   --judge-model anthropic:claude-opus-4-6 \
-  --judge-samples 3
+  --judge-samples 3 --out rejudged.json
 ```
-
-By default, rejudge selects again from the available files. That can change
-the evidence when an archive omits some of the original frames.
-
-## Linting and pre-trial rubric audit
-
-For a task review, start with the [CUA QA skill](../resources/skills/cua-qa/SKILL.md).
-
-Statically check rubric TOML syntax, schema, and `{P:...}` placeholders with `cua-verify lint`:
-
-```bash
-uv run --project cua cua-verify lint \
-  --rubric tasks/.../tests/cua/sessions \
-  --context-file tasks/.../tests/cua/context.md
-```
-
-`cua-verify audit` reviews the verifier design before a trial. It runs lint,
-then reviews each session and makes a final pass over the supplied files.
-Use the full sessions directory to assess task coverage. A single-file audit
-can only describe that file. Invalid replies get up to three retries.
-It launches no app and assigns no reward.
-
-- For each criterion, the reviewer checks whether a valid implementation could
-  fail and whether the workflow exposes a plausible bug. For example, one
-  screenshot after pressing Stop cannot show that playback advanced.
-- The final review uses the full session files, including levels and weights,
-  to check workflow coverage, partial credit and dependencies. Optionally pass
-  `--coverage-file <path>` to include existing tests or reference notes in
-  this call. Without it, coverage claims concern CUA alone.
-
-```bash
-uv run --project cua cua-verify audit \
-  --instruction tasks/.../instruction.md \
-  --rubric tasks/.../tests/cua/sessions \
-  --context-file tasks/.../tests/cua/context.md \
-  --model <provider:model>
-```
-
-Both `audit` and `validate` print JSON. Use `--out` with a new path to save a copy.
-Neither command overwrites a file or writes to `reward-details.json`.
-
-The audit report includes local `findings` with [Oddish checklist codes](../resources/skills/cua-qa/SKILL.md#report-findings) and a
-`checks` list. Each check records the aspect, criterion ID (null for the final
-review), reason and status. A `reviewed` check found no defect. A `finding`
-links to a defect. A `blocked` check names missing information. Coverage can
-be `not_applicable` if there are no interactive requirements.
-
-A completed audit exits with `0` if there are no high findings and `1` otherwise.
-Blocked checks produce a report with `passed=false` and exit `2`. Invalid inputs,
-provider errors or invalid replies after retries also exit `2`. For a review in
-a local coding-agent session without a separate provider key, use the
-[pre-trial audit](../resources/skills/cua-qa/SKILL.md#pre-trial-audit).
-
-When changing the reviewer, run the [opt-in cases](tests/test_audit_live.py)
-with a configured provider. They compare a sound rubric with three variants
-that omit a form, impose an arbitrary color or accept a stale value.
-
-```bash
-CUA_AUDIT_MODEL='<provider:model>' uv run --project cua --frozen pytest -q cua/tests/test_audit_live.py
-```
-
-## Inspect a trial
-
-For post-trial QA, use the grade, tests, source and trace to decide what to
-[try in each submission](../resources/skills/cua-qa/SKILL.md#interactive-post-trial-qa).
-For a question about a saved grade,
-[review the trace](../resources/skills/cua-qa/SKILL.md#review-trial-evidence)
-alongside `reward-details.json`. A Save confirmation can appear even when
-the edit disappears on reload. Check which frames reached the Judge in
-`shots_judged` and record the cause in the existing QA findings.
-
-## Validate saved runs
-
-For repeated comparisons, put each saved `reward-details.json` under
-`runs/<case-id>/` and write the known expectations in a private `controls.json`.
-For example, these cases check only the `save` criterion.
-
-```json
-{
-  "version": 1,
-  "task": "editor",
-  "cases": [
-    {"id": "working", "kind": "reference", "expected": {"save": "pass"}},
-    {"id": "lost-edit", "kind": "mutant", "expected": {"save": "fail"}}
-  ]
-}
-```
-
-```bash
-uv run --project cua cua-verify validate \
-  --manifest controls.json --runs-dir runs \
-  --rubric "$sessions" --context-file "$context"
-```
-
-- Keep labels and revealing variant names outside the graded environment.
-  Use `{"*":"pass","save":"fail"}` only if every other criterion should pass.
-- Supply the original rubric and shared context, if any. The command checks
-  the rubric digest using saved parameters. For archived runs without a
-  rubric, pin each case's 12-character `rubric_sha256` and label criteria
-  explicitly. An optional top-level `seed` must match every selected run.
-- Use `--case ID` to select a case and `--out check.json` to save the report.
-  Read each case's `error` before interpreting `counts`. A match alone cannot
-  establish that a defect caused the failure.
-
-| Exit | Meaning |
-| --- | --- |
-| 0 | All selected labels matched. |
-| 1 | At least one grade differed. |
-| 2 | Invalid input or unavailable evidence. This takes precedence over 1. |
 
 ## Development
 
 ```bash
 uv sync --project cua
-PYDANTIC_AI_NO_BANNER=1 uv run --project cua pytest -v cua/tests/
+PYDANTIC_AI_NO_BANNER=1 uv run --project cua pytest -v cua/tests/test_runtime.py
 ```
