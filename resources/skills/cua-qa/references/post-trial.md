@@ -23,6 +23,10 @@ and the saved rubric digest. For other graders, use their equivalent records.
    evidence is insufficient, name the missing observation. An app's claim
    of success cannot establish the underlying effect.
 
+Check shared symptoms. If both apps show an error, verify that the action
+still took effect. If several failures cite one extra console line, check
+which criteria require exact output and which require only a specific value.
+
 A reload-only check can pass correctly even if closing and reopening the app
 loses the edit. If the brief requires persistence across visits and no other
 check covers it, report a coverage gap. A grading error requires evidence
