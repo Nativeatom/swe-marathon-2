@@ -1,21 +1,35 @@
 ---
 name: app-clone
-description: Build or extend the evaluation suite for a task that asks a solver to reconstruct an application. Use for reference exploration, harvesting tests and improving coverage across CLI, API and GUI workflows.
+description: Write or review an application reconstruction brief, explore the reference, or build and improve tests for CLI, API and GUI workflows.
 ---
 
-# Build a clone evaluation suite
+# Design an application reconstruction task
 
-Read the current step's instruction and [task design](../declarative-task-design/SKILL.md).
-Identify the target version, public interfaces, sources of truth and exclusions.
-Keep private source and cases on the author side. A reference can resolve
-behavior within scope. It cannot impose an internal design.
+Read the current brief if one exists and follow
+[task design](../declarative-task-design/SKILL.md). Keep private source and
+cases on the author side.
+
+## Write or review the reconstruction brief
+
+Follow [instruction-writing](../instruction-writing/SKILL.md). State what
+to rebuild, the version, interfaces in scope, exclusions and deliverables.
+Check that later sections agree with the opening scope. Tell the solver
+where to find the reference or specification and how they may use it.
+If sources disagree, say which one governs.
+
+Before omitting a detail, check how the solver could discover it. A menu
+can reveal a shortcut. It cannot tell the solver whether the clone has to
+run without the original. State build and runtime constraints explicitly.
+Let the solver explore the features and choose an implementation. Omit
+hints added solely because a previous attempt failed. For a brief-only
+request, stop here.
+
+## Learn how people use the app
 
 For a new suite, start with a representative workflow per major feature and
 adapt upstream tests that exercise public behavior. For an existing suite,
 read the development log and reproduce the relevant baseline. Resume at the
 gap the author asked about. Keep probes in the task's ignored `experiment/`.
-
-## Learn how people use the app
 
 - Identify the build and run it from clean state. Finish work that spans
   features. Reopen a project, use an export downstream or pipe one command's
@@ -49,6 +63,9 @@ In the [hackability assessment](../../requirement.md#hackability-assessment),
 distinguish unexpected access, observed use and any effect on the grade.
 
 ## Find what the suite misses
+
+Flag graded behavior the solver cannot infer from the brief or a permitted
+source. Private code can suggest cases but cannot add requirements.
 
 Trace important workflows from input to earned credit. Check what the packaged
 grader selects, skips, normalizes and compares. Reconcile selected cases
