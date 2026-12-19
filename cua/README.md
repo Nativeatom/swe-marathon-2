@@ -271,9 +271,9 @@ The trial completed and earned 0.8993 on CUA. This control skipped the
 scripted suite and recorded a task reward of 0. It has no agent classification.
 
 **Findings** — `must_fix` · T1-03 · REASONED. The
-[shared rules](https://github.com/abundant-ai/swe-marathon-2/blob/f29ae9ee223877b936c63add6252fc0b4b3d4175/tasks/static/app_clone/openscad-rebuild/tests/cua/context.md#L67-L69)
+[shared rules](../tasks/static/app_clone/openscad-rebuild/tests/cua/context.md#L67-L69)
 forbid file edits, but the
-[Reload check](https://github.com/abundant-ai/swe-marathon-2/blob/f29ae9ee223877b936c63add6252fc0b4b3d4175/tasks/static/app_clone/openscad-rebuild/tests/cua/sessions/08-files-tabs.toml#L38-L43)
+[Reload check](../tasks/static/app_clone/openscad-rebuild/tests/cua/sessions/08-files-tabs.toml#L38-L43)
 requires one. An Explorer that follows the ban could miss the test.
 Allow this specific setup edit. In the recorded trial, the Explorer
 appended a line at step 85 and both editors showed it at step 99.
