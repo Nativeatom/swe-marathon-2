@@ -2,15 +2,17 @@
 
 ## Establish what the user can do
 
-Read the brief and solver-visible contracts first. For reference parity,
-complete a key workflow in the reference app before reading the grader.
+Read the brief and solver-visible contracts first. Identify the required
+outcomes, constraints and exclusions. Flag conflicting directions.
+For reference parity, start by completing a workflow in the reference app
+before reading the grader.
 Follow the same item through to the result a user needs. Could every check
 pass while that workflow fails? For example, a watch page can show controls
 and the file can decode separately while the player points to the wrong file.
 Use menus, examples and available source to find paths you missed. Say what
 you inferred if the app cannot run. Private code cannot add requirements.
 
-For a draft, propose an input, action and observable result for each important
+For a draft, propose an input, action and observable result for each required
 workflow. Check parseable outputs with code. Use CUA where interaction or
 appearance matters. A design review can stop here.
 
@@ -20,9 +22,11 @@ appearance matters. A design review can stop here.
 shared context. For a task-specific grader, use its own checks. Read the
 runner, generated inputs and deterministic assertions alongside the sessions.
 
-For a full review, account for every session and criterion. For a focused
-request, stay within scope. Track IDs as you go. Group checks with the same
-logic and flag any you could not inspect.
+For a full review, account for every required outcome, session and criterion.
+Include required workflows that have no rubric entry. For broad reference
+parity, compare the feature areas you found with the suite and name any
+areas you could not explore. Group equivalent checks by ID. Mark the review
+partial if any part of the requested scope remains unreviewed.
 
 - **Alignment (T1).** Trace each graded behavior to the brief or a source
   it authorizes. For reference parity, what could the solver do in the
@@ -58,12 +62,14 @@ correct output with a broken interaction, then the reverse. Does either
 result earn credit twice or erase independent work? Can a single disputed
 grade cross a reward threshold? Flag scoring issues for Audit B's T7 review.
 
-## Test the assumption that puts the most credit at risk
+## Try to earn credit without completing the work
 
 Use a real submission or change one behavior in a private copy. Establish
 the expected result independently. Keep labels out of the grading inputs.
 
-1. Pick a working case and a plausible defect that still reaches the action.
+1. Start with the most credit at risk. Pick a working case and a plausible
+   defect that still reaches the action. Try a convincing success message
+   with no state change. Check whether a later assertion catches it.
    Check existing mutations for unrelated changes. A crash before Save tells
    you nothing about whether the check detects a lost edit.
 2. Verify that the input exposes the defect. If inputs vary, try a contrasting
@@ -74,7 +80,8 @@ the expected result independently. Keep labels out of the grading inputs.
    seed. Observe the effect directly, then run the actual check. Check that
    a fresh attempt cannot pass on an earlier attempt's file or cached state.
 
-One discriminating probe is enough for quick offline QA. In **Findings**,
-pair the expected behavior with what the check actually accepted or
-rejected. If the check never ran, describe the risk and the missing test.
-Keep a small reproduction with a confirmed fix.
+For full QA, challenge each distinct way the grader awards credit. For a
+quick offline review, report which probes you ran and what remains untested.
+In **Findings**, compare the expected effect with what earned credit.
+Distinguish a missing check, a check you could not run and a run that
+produced insufficient evidence. Keep a small reproduction with a confirmed fix.

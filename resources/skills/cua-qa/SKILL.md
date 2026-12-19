@@ -30,9 +30,12 @@ the same information into its existing report.
 
 1. **Scope** — Name the stage, task version and workflows. Count sessions
    and criteria reviewed and builds exercised out of those available.
-   These counts measure review progress, not app coverage.
-2. **Result** — Before a trial, summarize what held up and where the grader
-   could award or withhold credit incorrectly. After a trial, identify the
+   Separate checks read from workflows exercised. Label a sample as partial.
+2. **Result** — Before a trial, lead with **Instruction alignment**. Does
+   every check follow from the brief or an authorized source? Does the
+   grader verify each required outcome? Flag conflicting instructions and
+   checks that reject valid alternatives. Limit conclusions to the workflows
+   reviewed and say which questions remain open. After a trial, identify the
    build, trial and graded attempt. Separate execution status, recorded
    reward, CUA score and any hosted QA classification. Say whether the
    evidence supports the grade. A missing reward is not zero.

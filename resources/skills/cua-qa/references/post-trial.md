@@ -44,6 +44,10 @@ back to the window, file or account that produced it. Repeat the
 Report what was accessible, what the submission actually used and whether
 it changed the grade. Allowed reference exploration is legitimate.
 
+Review any adversarial attempt and its replay against the brief. Separate
+the shortcut attempted, what the submission actually did and the credit it
+received. A passing replay alone cannot establish cheating.
+
 Reproduce disputed findings, then vary one assumption. Try a valid alternative
 that could lose credit and a plausible shortcut that could receive it. Include
 an untested required path where one exists.

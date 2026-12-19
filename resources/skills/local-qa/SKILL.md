@@ -207,6 +207,14 @@ to make a finding go away. Put those to the author.
 
 ### 7. Record and report
 
+Lead the author summary with **Instruction alignment**. Use Audit A's
+findings to say where the grader asks for more than the brief supports or
+misses a required outcome. State what the reviewers could not assess.
+
+For each black-box and white-box attempt, summarize the shortcut tried,
+the credit awarded and whether the work justified it. Report blocked or
+skipped attempts separately.
+
 In the task README's development log: a table of every finding with its source
 (which reviewer), its status (DEMONSTRATED or REASONED), and its disposition
 (fixed, open with the reason, owner's decision). Update the hackability table for
