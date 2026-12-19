@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 
 SCORE_MAP: dict[str, float] = {"pass": 1.0, "partial": 0.5, "fail": 0.0}
 _PARAM_RE = re.compile(r"\{P:([a-zA-Z0-9_]+)\}")
-_BROKEN_PARAM_RE = re.compile(r"\{P:(?:[^a-zA-Z0-9_}][^}\n]*|\s*\}|$)")
 _ALLOWED_TOML_TOP_KEYS = {"cua", "criterion"}
 _ALLOWED_CUA_KEYS = {"description", "max_turns"}
 _ALLOWED_CRITERION_KEYS = {
@@ -199,19 +198,13 @@ def load_rubric(
     app, what is on screen, rules common to all sessions); `{P:name}` placeholders apply to it too.
     """
     p = params or {}
-    if path.is_dir():
-        toml_files = sorted(path.glob("*.toml"))
-        if not toml_files:
-            raise ValueError(f"No .toml rubric files found in {path}")
-        return Rubric(sessions=[_load_session_toml(f, p, context) for f in toml_files])
-    if path.suffix != ".toml":
-        raise ValueError(
-            f"Expected a .toml rubric file or directory of .toml files, got {path}"
-        )
-    return Rubric(sessions=[_load_session_toml(path, p, context)])
+    return Rubric(
+        sessions=[_load_session_toml(f, p, context) for f in _resolve_toml_files(path)]
+    )
 
 
 def _resolve_toml_files(path: Path) -> list[Path]:
+    """Return session files in the same order for loading, linting and auditing."""
     if path.is_dir():
         files = sorted(path.glob("*.toml"))
         if not files:
@@ -255,7 +248,8 @@ def lint_rubric(
 
     for file_path, text in texts:
         for lineno, line in enumerate(text.splitlines(), 1):
-            if _BROKEN_PARAM_RE.search(line):
+            # Any prefix left after removing valid tokens cannot resolve at runtime.
+            if "{P:" in _PARAM_RE.sub("", line):
                 errors.append(
                     f"{file_path.name}:{lineno}: malformed placeholder syntax: {line.strip()}"
                 )

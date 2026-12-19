@@ -27,19 +27,17 @@ from cua_verifier.validate import validate_controls
 
 
 def _parse_params(raw: str | None) -> dict[str, Any]:
+    """Read a JSON object from the argument or its file, rejecting other JSON types."""
     if not raw:
         return {}
-    stripped = raw.lstrip()
-    if stripped.startswith("{"):
-        return dict(json.loads(stripped))
-    path = Path(raw)
-    try:
-        is_file = path.is_file()
-    except OSError:
-        is_file = False
-    if is_file:
-        return dict(json.loads(path.read_text(encoding="utf-8")))
-    return dict(json.loads(raw))
+    if not raw.lstrip().startswith("{"):
+        path = Path(raw)
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8")
+    params = json.loads(raw)
+    if not isinstance(params, dict):
+        raise TypeError("--params must contain a JSON object")
+    return params
 
 
 def _read_context(path: str | None) -> str:
@@ -209,16 +207,16 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
 
 
 def _cmd_lint(args: argparse.Namespace) -> int:
+    """Report input and rubric errors in the requested format and exit 1 on failure."""
     try:
         params = _parse_params(args.params) if args.params else None
-    except (ValueError, OSError) as exc:
-        print(f"CUA lint error: {exc}", file=sys.stderr)
-        return 1
-    rubric, errors = lint_rubric(
-        Path(args.rubric),
-        context_path=Path(args.context_file) if args.context_file else None,
-        params=params,
-    )
+        rubric, errors = lint_rubric(
+            Path(args.rubric),
+            context_path=Path(args.context_file) if args.context_file else None,
+            params=params,
+        )
+    except (ValueError, TypeError, OSError) as exc:
+        rubric, errors = None, [str(exc)]
     if args.json:
         print(
             json.dumps(

@@ -2209,6 +2209,35 @@ def test_defect_reruns_overturn_only_what_a_retest_shows_working(
         Policy(defect_reruns=-1)
 
 
+@pytest.mark.parametrize(
+    "token", ["{P:}", "{P:size-factor}", "{P:size factor}", "{P:width"]
+)
+def test_lint_malformed_placeholder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], token: str
+) -> None:
+    """Check that a valid token on the same line cannot hide a malformed one."""
+    rubric = tmp_path / "bad.toml"
+    rubric.write_text(
+        f'[[criterion]]\ndescription = "Check {{P:height}} by {token}."\n'
+    )
+    assert cli_main(["lint", "--rubric", str(rubric), "--json"]) == 1
+    errors = json.loads(capsys.readouterr().out)["errors"]
+    assert len(errors) == 1 and "bad.toml:2: malformed placeholder" in errors[0]
+
+
+def test_lint_invalid_params(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Return a JSON diagnostic when a parameter file contains a non-object."""
+    params = tmp_path / "params.json"
+    params.write_text("null")
+    args = ["lint", "--rubric", str(tmp_path), "--params", str(params), "--json"]
+    assert cli_main(args) == 1
+    assert json.loads(capsys.readouterr().out)["errors"] == [
+        "--params must contain a JSON object"
+    ]
+
+
 def test_audit_cli_validation_and_exit_codes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2248,7 +2277,7 @@ def test_audit_cli_validation_and_exit_codes(
     lint_out = json.loads(capsys.readouterr().out)
     assert lint_out == {"ok": True, "sessions": 1, "criteria": 1, "errors": []}
 
-    # Lint fails with exit 1 on missing --params key or malformed placeholder syntax.
+    # Lint fails with exit 1 on a missing --params key.
     rc_lint_missing = cli_main(
         [
             "lint",
@@ -2262,15 +2291,6 @@ def test_audit_cli_validation_and_exit_codes(
     )
     assert rc_lint_missing == 1
     assert "invoice_name" in capsys.readouterr().err
-
-    bad_toml = tmp_path / "bad.toml"
-    bad_toml.write_text(
-        "[cua]\nmax_turns = 10\n\n[[criterion]]\n"
-        'id = "bad"\ndescription = "Broken {P:} placeholder."\n'
-    )
-    rc_lint_bad = cli_main(["lint", "--rubric", str(bad_toml), "--json"])
-    assert rc_lint_bad == 1
-    assert json.loads(capsys.readouterr().out)["ok"] is False
 
     # Missing placeholder key when --params is supplied fails audit fast with exit 2.
     rc_missing = cli_main(
