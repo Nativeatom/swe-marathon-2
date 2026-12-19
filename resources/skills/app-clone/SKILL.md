@@ -111,7 +111,14 @@ State which subset ran and keep missing measurements separate from zero.
 
 Continue while important gaps can be closed within scope. Stop when further
 cases repeat existing evidence or a specific constraint prevents progress.
-Record the baseline, changes, reproducer, remaining gaps and next useful
-experiment in the task README's development log. Distinguish local probes
-from shipped tests and full verifier runs. Use [local QA](../local-qa/SKILL.md)
+
+## Report what changed
+
+For suite work, give the author a short before-and-after table. Use one row
+per workflow. Name the defect, what earned credit under each check and which
+valid alternatives still passed. Include comparable coverage counts when
+measured. Label local probes, shipped tests and full verifier runs separately.
+
+Record the comparison, reproducer, remaining gaps and next useful experiment
+in the task README's development log. Use [local QA](../local-qa/SKILL.md)
 for independent review before upload.
