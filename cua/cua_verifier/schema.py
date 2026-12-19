@@ -7,7 +7,14 @@ import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
 
 SCORE_MAP: dict[str, float] = {"pass": 1.0, "partial": 0.5, "fail": 0.0}
 _PARAM_RE = re.compile(r"\{P:([a-zA-Z0-9_]+)\}")
@@ -110,10 +117,26 @@ class Rubric(BaseModel):
         session_ids = [s.id for s in self.sessions]
         if len(session_ids) != len(set(session_ids)):
             raise ValueError("Rubric session ids must be unique")
-        criterion_ids = [c.id for c in self.criteria]
-        if len(criterion_ids) != len(set(criterion_ids)):
-            raise ValueError("Rubric criteria must have unique ids across all sessions")
+        owners: dict[str, str] = {}
+        for session in self.sessions:
+            for criterion in session.criteria:
+                if criterion.id in owners:
+                    raise ValueError(
+                        f"Duplicate criterion {criterion.id!r} "
+                        f"in {owners[criterion.id]}.toml and {session.id}.toml"
+                    )
+                owners[criterion.id] = session.id
         return self
+
+
+class LintError(ValueError):
+    """A diagnostic for a session file or the shared context (path is None)."""
+
+    def __init__(self, path: Path | None, message: str) -> None:
+        """Keep the source for CI and name it once in the CLI message."""
+        self.path = path
+        prefix = f"{path.name if path else 'shared context'}: "
+        super().__init__(prefix + message.removeprefix(prefix))
 
 
 def _load_session_toml(
@@ -121,13 +144,13 @@ def _load_session_toml(
 ) -> SessionSpec:
     """Parse one session. Lint checks tokens even when generated values are unavailable."""
 
-    def render(text: str, *, source: str = path.name) -> str:
+    def render(text: str, *, source: Path | None = path) -> str:
         """Check placeholders only in fields that the runtime actually expands."""
         if lint:
             for line in text.splitlines():
                 if "{P:" in _PARAM_RE.sub("", line):
-                    raise ValueError(
-                        f"{source}: malformed placeholder in {line.strip()!r}"
+                    raise LintError(
+                        source, f"malformed placeholder in {line.strip()!r}"
                     )
         return text if params is None else _substitute_params(text, params)
 
@@ -185,7 +208,7 @@ def _load_session_toml(
     max_turns = int(cua_cfg.get("max_turns", default_turns))
     description = render(str(cua_cfg.get("description", "")))
     if context.strip():
-        shared = render(context.strip(), source="shared context")
+        shared = render(context.strip(), source=None)
         description = f"{shared}\n\n{description.strip()}".strip()
     return SessionSpec(
         id=session_id,
@@ -239,15 +262,48 @@ def lint_rubric(
 
     Raises:
         ValueError: A placeholder or rubric is invalid.
-        TypeError: A session field has the wrong type.
         OSError: A file cannot be read.
     """
-    return Rubric(
-        sessions=[
-            _load_session_toml(f, params, context, lint=True)
-            for f in _rubric_files(path)
-        ]
-    )
+    sessions = []
+    for file in _rubric_files(path):
+        try:
+            sessions.append(_load_session_toml(file, params, context, lint=True))
+        except LintError:
+            raise
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise LintError(file, str(exc)) from exc
+    try:
+        return Rubric(sessions=sessions)
+    except ValidationError as exc:
+        # Show the cross-session conflict without dumping the parsed rubric.
+        raise ValueError(exc.errors()[0]["msg"].removeprefix("Value error, ")) from exc
+
+
+def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
+    """Lint the standard task or step layout for both the CLI and PR checks.
+
+    Args:
+        task: Directory containing tests/cua. Nested sessions use context.md.
+        params: Optional generated placeholder values, as in lint_rubric.
+
+    Returns:
+        All checked sessions, validated together for unique criterion IDs.
+
+    Raises:
+        OSError: A required file is missing or unreadable.
+        ValueError: The rubric or shared context is invalid.
+    """
+    gui = task / "tests/cua"
+    sessions = gui / "sessions"
+    context = gui / "context.md"
+    if sessions.is_dir():
+        if any(gui.glob("*.toml")):
+            raise ValueError(f"Found rubric files in both {gui} and {sessions}")
+        return lint_rubric(
+            sessions, context=context.read_text(encoding="utf-8"), params=params
+        )
+    shared = context.read_text(encoding="utf-8") if context.exists() else ""
+    return lint_rubric(gui, context=shared, params=params)
 
 
 class StepRecord(BaseModel):

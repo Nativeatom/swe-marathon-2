@@ -138,23 +138,27 @@ output can only come from the tool you name and not from an `echo` appended to i
 
 ## Lint a rubric
 
-Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md) in your coding session
-to review a workflow or investigate a trial. For a whole task, start with
-[local QA](../resources/skills/local-qa/SKILL.md). Its first reviewer includes
-CUA checks. Neither review requires a separate model key.
-
-To check the files directly, run this from the repository root.
+The [PR check](../.github/workflows/cua-lint.yml) lints the whole task or step
+when a file under `tests/cua/` changes. Changes to `cua/` or the workflow
+check every task rubric. To reproduce a check locally from the repository root,
+pass the task or step directory.
 
 ```bash
-gui=tasks/static/app_clone/gmsh-rebuild/tests/cua
-uv run --project cua --frozen cua-verify lint \
-  --rubric "$gui/sessions" --context-file "$gui/context.md"
+uv run --project cua --frozen cua-verify lint tasks/static/app_clone/gmsh-rebuild
 ```
 
-Lint uses the runtime parser. It accepts well-formed placeholders for generated
-values. Supply `--params params.json` to check the actual substitutions. Use
-`--json` for counts or diagnostics. Exit 0 means the files passed and 1 means
-invalid input. Lint never opens the app or assesses coverage.
+With `cua-verify` installed, run `cua-verify lint .` inside the task. Lint reads
+`tests/cua/sessions/*.toml` with `tests/cua/context.md`. A flat `tests/cua/*.toml`
+layout can omit the context. For other layouts, pass `--rubric PATH` and
+optionally `--context-file FILE` in place of the task directory.
+
+Lint uses the runtime parser and accepts well-formed placeholders. Supply
+`--params params.json` to check generated values or `--json` for machine-readable
+results. Exit 0 means the files passed and 1 means invalid input.
+
+Lint never opens the app or assesses coverage. Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md)
+to review a workflow or investigate a trial. For a whole task, start with
+[local QA](../resources/skills/local-qa/SKILL.md). Neither review requires a separate model key.
 
 ## Rejudge saved evidence
 

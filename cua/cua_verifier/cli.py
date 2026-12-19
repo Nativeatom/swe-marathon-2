@@ -19,7 +19,7 @@ from cua_verifier.executor import (
 )
 from cua_verifier.explorer import PydanticAiExplorer
 from cua_verifier.judge import MultimodalJudge, rejudge_run
-from cua_verifier.schema import lint_rubric, load_rubric
+from cua_verifier.schema import lint_rubric, lint_task, load_rubric
 from cua_verifier.session import BashPolicy
 from cua_verifier.target import AppTarget
 
@@ -207,11 +207,15 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
 def _cmd_lint(args: argparse.Namespace) -> int:
     """Print rubric counts or a diagnostic. Return 0 on success and 1 on invalid input."""
     try:
-        rubric = lint_rubric(
-            Path(args.rubric),
-            context=_read_context(args.context_file),
-            params=_parse_params(args.params) if args.params is not None else None,
-        )
+        params = _parse_params(args.params) if args.params is not None else None
+        if args.task is not None:
+            rubric = lint_task(args.task, params=params)
+        else:
+            rubric = lint_rubric(
+                Path(args.rubric),
+                context=_read_context(args.context_file),
+                params=params,
+            )
     except (ValueError, TypeError, OSError, OverflowError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "errors": [str(exc)]}))
@@ -415,9 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
         "lint",
         help="Statically check CUA TOML rubric files and placeholders.",
     )
-    lint_p.add_argument(
+    source = lint_p.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "task", type=Path, nargs="?", help="Task or step directory containing tests/cua"
+    )
+    source.add_argument(
         "--rubric",
-        required=True,
         help="Path to a .toml rubric file or directory of .toml files",
     )
     lint_p.add_argument(
@@ -456,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "rejudge":
         return asyncio.run(_cmd_rejudge(args))
     if args.command == "lint":
+        if args.task is not None and args.context_file is not None:
+            parser.error("use --rubric with --context-file to specify custom paths")
         return _cmd_lint(args)
     return 1
 

@@ -2270,4 +2270,36 @@ def test_lint_session_directory(
             '[[criterion]]\nid = "save"\ndescription = "Reload"\n'
         )
     assert cli_main(["lint", "--rubric", str(tmp_path)]) == 1
-    assert "unique ids" in capsys.readouterr().err
+    assert "'save' in first.toml and second.toml" in capsys.readouterr().err
+
+
+def test_lint_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The task shortcut must check the same sessions, context and generated values."""
+    gui = tmp_path / "tests/cua"
+    sessions = gui / "sessions"
+    sessions.mkdir(parents=True)
+    context = gui / "context.md"
+    context.write_text("Open {P:file}")
+    (sessions / "save.toml").write_text('[[criterion]]\ndescription = "Save"\n')
+    args = ["lint", str(tmp_path), "--json"]
+    assert cli_main(args) == 0
+    result = capsys.readouterr().out
+    explicit = ["lint", "--rubric", str(sessions), "--context-file", str(context)]
+    assert cli_main([*explicit, "--json"]) == 0
+    assert capsys.readouterr().out == result
+    assert cli_main([*args, "--params", "{}"]) == 1
+    assert "{P:file}" in capsys.readouterr().out
+    context.unlink()
+    assert cli_main(args) == 1
+    assert "context.md" in capsys.readouterr().out
+
+
+def test_lint_flat_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Accept a flat rubric and reject conflicting directories instead of skipping files."""
+    gui = tmp_path / "tests/cua"
+    gui.mkdir(parents=True)
+    (gui / "save.toml").write_text('[[criterion]]\ndescription = "Save"\n')
+    assert cli_main(["lint", str(tmp_path)]) == 0
+    (gui / "sessions").mkdir()
+    assert cli_main(["lint", str(tmp_path)]) == 1
+    assert "both" in capsys.readouterr().err
