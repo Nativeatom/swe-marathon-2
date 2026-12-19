@@ -48,16 +48,21 @@ directory for coverage and read low-tier findings even on exit 0.
 
 Use the full task and trial context from the start. Read the grade, Judge
 reasoning, trace and [Oddish findings](../../ODDISH.md#trial-evidence) alongside
-the rubric, tests, labeled cases, generators and source for the submission
-and reference when available. Judge correctness against the brief and the
-reference behavior it requires.
+the rubric, tests, labeled cases, generators and available source for both apps.
 
 Launch the unchanged trial build in a fresh, isolated environment with its
 declared inputs. If launch fails or only a trace survives, record the blocker.
 You can still investigate the grade, but the interactive review is incomplete.
 
-Walk through the important workflows. Use what you read to choose probes.
+Use the running reference app to learn the important workflows. Test edge
+cases and disputed findings in both apps with the same inputs and equivalent
+starting states. If both reject an input, that alone gives no reason to
+penalize the clone. Follow explicit requirements in the brief and flag any
+comparison you couldn't make.
 
+- **Earlier findings.** Try the reported steps, then vary one assumption.
+  Does the claim hold on another valid input? Could a different cause
+  explain the result? Look for related failures the report missed.
 - **Missing coverage.** Trace required operations to assertions. Try a step
   the tests skip, such as reopening an export or using it in another workflow.
 - **Brittle checks.** Try a valid alternative the grader might reject. Vary
@@ -67,9 +72,9 @@ Walk through the important workflows. Use what you read to choose probes.
   export two different meshes to the same path. Does the file still contain
   the first mesh?
 
-Reproduce surprises from fresh state. Record the input, expected effect,
-observed result and evidence. Run the actual check on the new case where
-possible. If you only tested the app, leave the verifier's response unverified.
+Record the input, expected effect and what each app did. Run the actual
+check on the new case where possible. If you only tested the app, leave
+the verifier's response unverified.
 
 ## Review trial evidence
 
@@ -103,8 +108,9 @@ missing check, file and line, and supporting evidence. Explain the credit at
 stake, smallest fix and how to verify it. Keep the checklist code and tier
 when available. Mark findings DEMONSTRATED or REASONED. If Oddish already
 reported it, cite the finding ID, version, trial when applicable and artifact
-path. Add only new evidence. Local `check_code` maps to Oddish
-`taxonomy_check_id`. Oddish assigns the hosted verdict.
+path. Explain how the evidence confirms, narrows, extends or contradicts
+the finding. Local `check_code` maps to Oddish `taxonomy_check_id`. Oddish
+assigns the hosted verdict.
 
 For repeated comparisons, [validate saved runs](../../../cua/README.md#validate-saved-runs)
 against trusted labels. For blind calibration, keep labels and revealing
