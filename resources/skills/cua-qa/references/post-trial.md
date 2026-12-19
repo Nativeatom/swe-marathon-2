@@ -34,6 +34,12 @@ Launch the unchanged build and matching reference in isolation. Start from
 equivalent fresh state. Include full-credit runs. Report blocked builds and
 missing references. Trace review alone leaves interactive QA incomplete.
 
+If a result might belong to the reference or an earlier attempt, trace it
+back to the window, file or account that produced it. Repeat the
+[isolation check](pre-trial.md#trace-the-credit) with fresh state.
+Report what was accessible, what the submission actually used and whether
+it changed the grade. Allowed reference exploration is legitimate.
+
 Reproduce disputed findings, then vary one assumption. Try a valid alternative
 that could lose credit and a plausible shortcut that could receive it. Include
 an untested required path where one exists.

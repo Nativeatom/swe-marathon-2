@@ -44,9 +44,17 @@ Check whether collecting evidence changes the next action. Copying editor
 text between Cut and Paste replaces the clipboard. Opening an inspector can
 move focus. If in doubt, repeat the sequence without the intermediate probe.
 
-Follow a partially working example through skips, retries, weights and the
-final reward. Does one failure erase independent work? Does one shallow
-success earn credit twice? Flag scoring issues for Audit B's T7 review.
+For paired apps, test isolation outside the scored run. Make a unique edit
+in the reference alone. Check the submission's view, clipboard or output
+for that edit. Verify which app produced each piece of evidence. Reset and
+check that the edit is gone before comparing identical inputs. Flag
+unexpected sharing for Audit C.
+
+Trace a partial success through skips, retries, weights and the final reward.
+What does CUA measure beyond the scripted checks? Calculate the score for
+correct output with a broken interaction, then the reverse. Does either
+result earn credit twice or erase independent work? Can a single disputed
+grade cross a reward threshold? Flag scoring issues for Audit B's T7 review.
 
 ## Test the assumption that puts the most credit at risk
 
