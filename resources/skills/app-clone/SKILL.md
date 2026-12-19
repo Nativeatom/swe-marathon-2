@@ -54,9 +54,13 @@ Trace important workflows from input to earned credit. Check what the packaged
 grader selects, skips, normalizes and compares. Reconcile selected cases
 with recorded results so a missing test cannot silently raise the score.
 Trace generated files to their source. Check other test families before
-claiming a gap.
-If only the generator is available, report the gap there and leave the
-contents of private bundles unverified.
+claiming a gap. If only the generator is available, report the gap there
+and leave the contents of private bundles unverified.
+
+Assign credit to user outcomes first. Count scripted GUI checks when you
+work out how much of the score depends on the interface. Give CUA credit
+for what it adds. For example, a script can verify an exported file while
+CUA checks whether the user can select the right object and export it.
 
 - Can a meaningful difference disappear? Swapping two elements' node lists
   in a mesh preserves counts and sums. Compare connectivity by element ID.
@@ -85,7 +89,7 @@ State which subset ran and keep missing measurements separate from zero.
    working features keep their credit.
 4. Rerun the affected suite. Compare the faults caught, coverage and cost
    with the baseline. Check each feature's share of the reward after sampling
-   and weighting. What does each interactive check add to the scripted ones?
+   and weighting against the [published formula](../../requirement.md#reward-justification).
    Keep cases that expose new faults even on covered lines. Drop duplicates.
 
 Continue while important gaps can be closed within scope. Stop when further
