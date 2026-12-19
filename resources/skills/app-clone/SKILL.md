@@ -40,6 +40,8 @@ expectations from it and flag unresolved discrepancies.
 Trace important workflows from input to earned credit. Check what the packaged
 grader selects, skips, normalizes and compares. Follow generated files back
 to their maintained source. Check other test families before claiming a gap.
+If only the generator is available, report the gap there and leave the
+contents of private bundles unverified.
 
 - Can a meaningful difference disappear? Swapping two elements' node lists
   in a mesh preserves counts and sums. Compare connectivity by element ID.
