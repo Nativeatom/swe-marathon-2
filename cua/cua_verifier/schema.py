@@ -53,8 +53,8 @@ class Criterion(BaseModel):
     description: str = Field(min_length=1)
     type: Literal["binary", "rubric"] = "binary"
     levels: list[str] = Field(default_factory=list)
-    weight: float = Field(default=1.0, gt=0)
-    negate: bool = False
+    weight: float = Field(default=1.0, gt=0, strict=True, allow_inf_nan=False)
+    negate: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def _validate_type_and_levels(self) -> Criterion:
@@ -197,8 +197,8 @@ def _load_session_toml(
                 description=_render(raw_desc, params, path),
                 type=entry.get("type", "binary"),
                 levels=[_render(str(lv), params, path) for lv in raw_levels],
-                weight=float(entry.get("weight", 1.0)),
-                negate=bool(entry.get("negate", False)),
+                weight=entry.get("weight", 1.0),
+                negate=entry.get("negate", False),
             )
         )
 

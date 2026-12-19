@@ -2219,6 +2219,35 @@ def test_lint_malformed_placeholder(
     assert len(errors) == 1 and "bad.toml: malformed placeholder" in errors[0]
 
 
+@pytest.mark.parametrize(
+    "setting",
+    ['negate = "false"', "negate = 1", "weight = true", 'weight = "2"', "weight = inf"],
+)
+def test_invalid_scoring_fields(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """Reject TOML values that could silently invert or invalidate a grade."""
+    rubric = tmp_path / "save.toml"
+    rubric.write_text(f'[[criterion]]\ndescription = "Save"\n{setting}\n')
+    field = setting.split()[0]
+    with pytest.raises(ValueError, match=field):
+        load_rubric(rubric)
+    assert cli_main(["lint", "--rubric", str(rubric), "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["errors"][0]
+    assert "save.toml" in error and field in error
+
+
+def test_integer_weight_and_false_negation(tmp_path: Path) -> None:
+    """Keep integer weights and native TOML booleans valid for grading."""
+    rubric = tmp_path / "save.toml"
+    rubric.write_text(
+        '[[criterion]]\ndescription = "Save"\nweight = 2\nnegate = false\n'
+    )
+    criterion = load_rubric(rubric).criteria[0]
+    assert criterion.weight == 2
+    assert criterion.negate is False
+
+
 def test_lint_param_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Require every placeholder key once the caller supplies a parameter file."""
     path = tmp_path / "params.json"

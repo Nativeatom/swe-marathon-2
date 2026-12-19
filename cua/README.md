@@ -121,8 +121,11 @@ works with `--params params.json`. Arrays of pairs are no longer accepted.
 Binary criteria earn 1 for a pass and 0 for a failure. For partial credit,
 set `type = "rubric"` and list 2–10 `levels` from worst to best. Three levels
 earn 0, 0.5 and 1. More generally, divide the zero-based level by the number
-of intervals. Use `negate = true` to invert the score for an undesirable
-behavior. The default CUA score is the weighted mean of measured criteria.
+of intervals. The default CUA score is the weighted mean of measured criteria.
+
+Use a positive, finite number for `weight` (default 1). Use `negate = true`
+to invert the score for an undesirable behavior. Write both values without
+quotes. For example, `negate = false` is valid and `negate = "false"` fails lint.
 
 ## Using in a task
 
