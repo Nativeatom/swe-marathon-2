@@ -212,20 +212,25 @@ to make a finding go away. Put those to the author.
 
 ### 7. Record and report
 
-Lead the author summary with **Instruction alignment**. Use Audit A's
-findings to say where the grader asks for more than the brief supports or
-misses a required outcome. State what the reviewers could not assess.
+Send one Markdown report for the task. Merge GUI findings and the five
+reviewers' observations by cause. Do not add up findings into a score.
 
-For each black-box and white-box attempt, summarize the shortcut tried,
-the credit awarded and whether the work justified it. Report blocked or
-skipped attempts separately.
+1. **Scope** — Identify the revision, checks read and workflows exercised.
+2. **Result** — Lead with **Instruction alignment**. Say where the grader
+   asks for more than the brief supports or misses a required outcome.
+   Name open blockers, decisions for the author and what held up in testing.
+3. **Findings** — Put open `must_fix` items first. For each cause, give the
+   reviewer, [tier and evidence](references/shared-brief-template.md#how-to-report-your-final-message),
+   checklist ID if applicable, effect on credit, fix and retest.
+   Summarize each black-box and white-box attempt, what
+   earned credit and whether the work justified it.
+4. **Gaps** — List skipped or blocked attempts and what remains unverified.
+   Mark incomplete reviews in the result.
 
-In the task README's development log: a table of every finding with its source
-(which reviewer), its status (DEMONSTRATED or REASONED), and its disposition
-(fixed, open with the reason, owner's decision). Update the hackability table for
-anything that changes a boundary. Then tell the author: confirmed defects and
-what was done, what is still open and needs their decision, what the reviewers
-found sound, and what nobody could verify locally.
+Record the findings table in the task README's development log. Include the
+reviewer, evidence status (DEMONSTRATED or REASONED) and disposition (fixed,
+open with the reason, or owner's decision). Update the hackability table
+when a finding changes a boundary.
 
 ## What a clean result means
 

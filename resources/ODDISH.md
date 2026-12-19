@@ -61,6 +61,21 @@ Use `oddish qa findings <task_id> --json` and `oddish status <trial_id> --json`
 to guide interactive probes. Match the findings to the task version. Check
 the running build even when the submission earned full credit.
 
+| Question | Where to look |
+| --- | --- |
+| What did the audit flag before the trial? | Task version findings in `audit_result.json`. |
+| Did execution finish? | Trial `status`. A successful run can earn zero. |
+| How much credit did the verifier award? | Trial `reward`. For a mixed verifier, read the task's component scores too. |
+| Was that outcome justified? | Eligible trial's `analysis.classification` and supporting evidence. |
+| Did the task version pass hosted review? | Task verdict in `qa_result.json`, when available. |
+
+Oddish distinguishes earned and unearned passes (`GOOD_SUCCESS`,
+`BAD_SUCCESS`), failures caused by the submission or task (`GOOD_FAILURE`,
+`BAD_FAILURE`) and `HARNESS_ERROR`. A task verdict is `accept` or `reject`.
+Leave absent classifications and verdicts unset. Local Markdown reports
+do not populate these fields. When following up on an existing finding,
+cite its ID and state whether it affected the recorded result.
+
 For an existing adversarial trial, read the attempt and its replay with
 `oddish adversarial <task_id> --show-run <trial_id> --json`. A passing replay
 means the grader awarded credit. Compare the submitted behavior with the

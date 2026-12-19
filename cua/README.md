@@ -1,16 +1,78 @@
-# `cua-verifier`
+# Grading GUI workflows with CUA
 
-Centralized Computer Use Agent (CUA) verifier runtime for SWE-Marathon v2.
+Use `cua-verify` to grade interactions in a web or desktop app. For example,
+have the computer-use agent (CUA) select a part and export it from the
+toolbar. A parser can then check the exported file.
 
 ## How it works
 
-1. **Explorer** drives a running web (`Playwright`) or X11 desktop (`xdotool` + `import`/`scrot`) app, captures screenshots + named milestone shots, and records an append-only timeline (`evidence.json` + ATIF `trajectory.json`).
-2. **Judge** grades each atomic rubric criterion independently from the temporally interleaved timeline and final-state-anchored screenshots (claim-free by default: Explorer text is omitted).
-3. **Executor** handles resets, transient API retries, optional majority voting (`--samples`, `--judge-samples`), and writes verifier reward outputs (`/logs/verifier/reward.json` + `/logs/verifier/reward-details.json`, or `cua_error.json` on infra failure).
+```text
+Sessions → Explorer → Evidence → Judge → CUA score ───┐
+                                                      ├─→ Task reward
+Programmatic checks ──────────────────────────────────┘
+```
+
+The task supplies the app, reset procedure and rubric. The Explorer drives
+the app and records actions and screenshots. The Judge grades each criterion
+from the action timeline and selected images. By default it cannot read the
+Explorer's report. Enable [command output](#file-evidence) for any file
+checks the Judge needs to see. The task decides how the CUA score
+contributes to the final reward.
+
+## Start with an existing task
+
+Run this from the repository root. It checks the files without launching
+the app or calling a model.
+
+```bash
+uv run --project cua --frozen cua-verify lint tasks/static/app_clone/openscad-rebuild
+```
+
+```text
+OK: 9 session(s), 101 criteria
+```
+
+Open [the tabs session](../tasks/static/app_clone/openscad-rebuild/tests/cua/sessions/08-files-tabs.toml)
+and find `files_tabs.2`. It asks the Explorer to open two files and cycle
+tabs. The Judge needs to see which tab was selected before and after Ctrl+Tab.
+A screenshot of three tabs alone cannot prove the shortcut works.
+
+| When | What to do | What you get |
+| --- | --- | --- |
+| Designing a check | Ask your coding agent to use [cua-qa](../resources/skills/cua-qa/SKILL.md) on the task and reference app. | A workflow, expected effect and concrete ways to test it. |
+| Before upload | Ask for [local-qa](../resources/skills/local-qa/SKILL.md). Audit A includes the GUI review. | One report covering alignment, defects, adversarial attempts and gaps. |
+| During a trial | The [task launcher](../tasks/static/app_clone/openscad-rebuild/tests/cua/cua_stage.sh) calls `cua-verify run`. | Traces, criterion verdicts and a CUA score. |
+| After a trial | Ask for [cua-qa on the graded build](#review-a-trial), even if it earned full credit. | Which decisions the evidence supports and what to retest. |
+
+Skills are instructions for your coding agent. They use the current session.
+`run` and `rejudge` call models and require configured credentials. Before
+Oddish execution, [calibrate the Judge and verify tracing](../resources/requirement.md#llm-judges).
+
+## Lint a rubric
+
+The [PR check](../.github/workflows/cua-lint.yml) lints the whole task or step
+when a file under `tests/cua/` changes. Changes to `cua/` or the workflow
+check every task rubric. Pass a task or step directory as in the example above.
+
+With the CLI installed from this checkout, run `cua-verify lint .` inside
+the task. Lint reads `tests/cua/sessions/*.toml` or `tests/cua/*.toml`
+and includes `tests/cua/context.md` when present.
+The PR check also catches a missing file when `cua_stage.sh`
+uses the standard `--context-file "$here/context.md"` argument. For custom
+launchers, lint with the runner's exact `--rubric` and `--context-file`
+arguments in place of the task directory.
+
+All three commands reject malformed placeholders. Only lint can leave keys
+unresolved when `--params` is omitted. Pass `--params params.json` to check
+every key, or `--json` for machine-readable results. Lint exits 0 on success
+and 1 for invalid input.
 
 ## Writing TOML rubrics
 
-Each `.toml` file represents **one isolated Explorer session** (reset before each file). Pass either a single `.toml` file or a directory of `.toml` files to `--rubric`.
+Put one Explorer session in each TOML file. Group related actions and give
+each criterion a unique ID. Pass a file or directory to `--rubric`.
+Configure `--reset-cmd` to restore a known state before each Explorer run.
+Starting a new session alone does not clear saved files or app data.
 
 ```toml
 # tests/cua/invoice_crud.toml
@@ -54,15 +116,27 @@ Use a JSON object for values that vary by trial. For example,
 session descriptions, criteria and levels. A file containing the same object
 works with `--params params.json`. Arrays of pairs are no longer accepted.
 
-### Multi-level rubric criteria & modifiers
+### Criterion scores
 
-- `type = "binary"` (default): `passed` → `1.0`, else `0.0`.
-- `type = "rubric"` with 2–10 ordered `levels = ["worst...", "...", "best..."]` → normalized `level / (len(levels) - 1)`.
-- `negate = true`: inverts normalized score (`1 - score`) for undesirable behaviors.
+Binary criteria earn 1 for a pass and 0 for a failure. For partial credit,
+set `type = "rubric"` and list 2–10 `levels` from worst to best. Three levels
+earn 0, 0.5 and 1. More generally, divide the zero-based level by the number
+of intervals. Use `negate = true` to invert the score for an undesirable
+behavior. The default CUA score is the weighted mean of measured criteria.
 
 ## Using in a task
 
+The examples assume a running app and a task-provided `/tests/reset.sh`.
+They use a flat rubric directory. For sessions in
+`/tests/cua/sessions` with shared instructions, pass
+`--rubric /tests/cua/sessions --context-file /tests/cua/context.md`.
+If the task generates inputs, pass the corresponding `--params` file.
+
 ### Installing in a task `tests/Dockerfile`
+
+The examples pin v0.1.3 for grading. That release predates `lint`.
+Use the checkout command above for lint. Updating the checkout leaves
+the wheel in an existing task image unchanged.
 
 Install a pinned wheel from GitHub Releases (published automatically when pushing a `cua-v*` tag via [`.github/workflows/cua-release.yml`](../.github/workflows/cua-release.yml)). Add `[logfire]` for Logfire traces and `[web]` for Playwright web targets:
 
@@ -99,6 +173,7 @@ RUN python3 -m venv /opt/cua-venv && /opt/cua-venv/bin/pip install --no-cache-di
   --out-dir /logs/verifier \
   --target-kind desktop \
   --display :99 \
+  --reset-cmd "/tests/reset.sh" \
   --width 1280 --height 800 \
   --enable-bash \
   --block-pattern "/app/rebuild::use /cua/bin/run-submission instead" \
@@ -107,77 +182,117 @@ RUN python3 -m venv /opt/cua-venv && /opt/cua-venv/bin/pip install --no-cache-di
   --judge-model anthropic:claude-sonnet-4-6
 ```
 
-### File evidence for the judge (`--judge-bash-output`)
+### File evidence
 
-The judge grades from screenshots and a harness timeline; a `bash` step normally reaches it as the
-command and its exit code only. When a criterion depends on what an action wrote to disk (an
-exported file, a saved project), mark the commands whose printed output is evidence:
+By default, the Judge sees the Bash command and exit code. If a criterion
+depends on an exported file, use a trusted helper to inspect it. With
+`--enable-bash`, add `--judge-bash-output REGEX` for each helper whose
+stdout and stderr the Judge needs. The Explorer sees the patterns.
 
-- `--judge-bash-output REGEX` (repeatable, needs `--enable-bash`): a command that matches
-  (`re.search`) is recorded in the timeline with its whole command line and its captured
-  stdout/stderr, and the judge reads both. The Explorer is told which patterns qualify. A command
-  over 2000 characters is never shown this way, since the judge could not read it in full.
-- `--judge-bash-output-chars N`: per-command cap on that output (default `4000`, clipped in the
-  middle so the head and tail survive).
+The verifier uses `re.search`. Anchor each pattern and restrict arguments
+to the expected characters. Exclude shell operators and newlines. Treat
+output as untrusted even when it comes from an approved helper. Commands
+over 2,000 characters never qualify. `--judge-bash-output-chars` limits
+each result to 4,000 characters by default, clipping the middle.
 
-The output is harness-captured, so it is first-hand evidence like a screenshot, not an Explorer
-claim; it is still JSON-escaped and the judge treats it as untrusted data. Keep the pattern narrow:
-anchor it (`^...$`) and exclude shell operators and newlines, as in the example above, so the
-output can only come from the tool you name and not from an `echo` appended to it.
+Use `--bash-user NAME` to run the Explorer's shell under a separate account.
+This requires root and `setpriv`. The shell starts in the account's home
+with no supplementary groups, no new privileges and a minimal environment.
+If the switch fails, verification stops with an infrastructure error.
 
-### Useful flags
+### Sampling and retries
 
-- `--samples N` — rollout samples per session with early-stop majority voting (default `1`).
-- `--judge-samples N` — judge votes per criterion on the same evidence with early-stop majority voting (default `1`).
-- `--evidence-reruns N` — extra Explorer sessions for criteria the Judge marked `insufficient_evidence` (the Explorer never showed the state, so nothing is known about the app). Each rerun covers only those criteria, after a reset, and its verdicts replace the earlier ones; a shown `app_defect` is never rerun (default `0`).
-- `--defect-reruns N` — extra Explorer sessions for criteria the Judge marked `app_defect`. Each re-test covers only those criteria, after a reset. A criterion keeps its failure unless a re-test shows it working; the re-test's verdict then replaces it and `first_failure` in `reward-details.json` keeps the overturned reason. A re-test that shows the defect again, or shows nothing, changes nothing. Use it when one Explorer slip (a click that did not land, a tooltip that did not appear) must not fail a criterion on a correct build; a defect that reproduces still fails. The cost is leniency toward a defect that only appears sometimes. Criteria with `negate = true` are never re-tested (default `0`).
-- `--unmeasured fail|exclude` — what a criterion still `insufficient_evidence` after the reruns does to the reward: `fail` scores it as judged (default); `exclude` leaves it out of the weighted mean (`excluded: true` in `reward-details.json`). With `exclude`, more than `--max-unmeasured-weight` of the rubric weight unmeasured (default `0.15`), or nothing measured at all, is an infra error: no reward, exit `2`. Criteria with `negate = true` are never excluded: unverified, they keep their score of `0`.
-- `--bash-user NAME` — run the Explorer's bash tool as this account instead of the verifier's own (needs root and `setpriv`). Commands get the account's uid and gid, no supplementary groups, no-new-privs, its home as working directory, and an environment built from scratch (`PATH`, `HOME`, `USER`, `LOGNAME`, plus `DISPLAY`, `LANG`, `LC_ALL`, `TZ` when set). Use it when the app under test can show text to the Explorer and the verifier's files must stay out of reach. If the account cannot be used, the run stops with an infra error; it never falls back to the verifier's user.
-- `--scoring weighted_mean|all_or_nothing` — how criterion verdicts combine into `reward.json` (default `weighted_mean`).
-- `--on-turn-limit judge|error` — grade partial evidence on Explorer turn-budget exhaustion (default) or treat it as an infra error.
-- `--trace-name swem2.<task>.test_accuracy.jugde.<name>` — optional Logfire span name (no-op unless `logfire` is installed and configured).
+- `--samples N` runs up to N rollouts per session. `--judge-samples N`
+  collects up to N votes per criterion on the same evidence. Both default
+  to one and stop early when a majority decides the result.
+- `--evidence-reruns N` retries only criteria marked `insufficient_evidence`.
+  The new verdict replaces the previous one.
+- `--defect-reruns N` retests non-negated criteria marked `app_defect`.
+  A higher score can replace the failure. `first_failure` preserves the
+  original reason. This can hide intermittent defects.
+
+Both rerun counts default to zero. Each rerun starts a new session with
+the configured reset. Include any setup the retried criteria depend on.
+At the turn limit, `--on-turn-limit judge` grades the available evidence.
+Use `error` to invalidate the run instead.
+
+### Scoring and tracing
+
+- `--scoring` defaults to `weighted_mean`. Use `all_or_nothing` for a
+  single pass or fail across the rubric.
+- `--unmeasured fail` keeps the Judge's score when evidence remains
+  insufficient. `exclude` omits that weight and records `excluded: true`.
+  With `exclude`, the run errors if nothing was measured or the missing
+  weight exceeds `--max-unmeasured-weight` (default `0.15`). Unverified
+  negated criteria retain zero credit.
+- `--trace-name swem2.<task>.test_accuracy.jugde.<name>` sets the span name
+  when Logfire is installed and configured.
 
 ## Verifier output contract
 
-- **Clean verdict**: writes `reward-details.json` and `reward.json` (`{"reward": float}`) and exits `0`.
-- **Infra error** (API/rate-limit/browser crash, or turn limit with `--on-turn-limit error`): deletes any stale `reward.json`, writes `reward-details.json` + `cua_error.json`, and exits `2` so the evaluation harness marks the trial invalid rather than scoring `0.0`.
+`run` saves traces under `<out-dir>/cua_traces/`. It writes reward files
+to `--reward-dir` if supplied, otherwise to `--out-dir`. OpenSCAD stores
+the CUA result in `/logs/verifier/ux/`. Its [task verifier](../tasks/static/app_clone/openscad-rebuild/tests/verify.py)
+combines that result with scripted checks and writes the final reward one
+directory up.
 
-## Lint a rubric
+When grading completes, the verifier writes `reward-details.json` and
+`reward.json` and exits 0, even if the score is zero. If the report records
+an infrastructure error, it removes stale `reward.json`, writes
+`reward-details.json` and `cua_error.json`, and exits 2. Treat that trial
+as invalid.
 
-The [PR check](../.github/workflows/cua-lint.yml) lints the whole task or step
-when a file under `tests/cua/` changes. Changes to `cua/` or the workflow
-check every task rubric. To reproduce a check locally from the repository root,
-pass the task or step directory.
+## Review a trial
 
-```bash
-uv run --project cua --frozen cua-verify lint tasks/static/app_clone/gmsh-rebuild
-```
+Ask your coding agent to follow [cua-qa after a trial](../resources/skills/cua-qa/references/post-trial.md).
+Give it the task version, trial ID, logs, submitted build and matching reference.
+[Oddish QA](../resources/ODDISH.md#trial-evidence) reviews saved evidence.
+Run the interactive comparison separately. If you only have logs, mark QA incomplete.
 
-With `cua-verify` installed, run `cua-verify lint .` inside the task. Lint reads
-`tests/cua/sessions/*.toml` or `tests/cua/*.toml` and includes `tests/cua/context.md`
-when present. The PR check also catches a missing file when `cua_stage.sh`
-uses the standard `--context-file "$here/context.md"` argument. For custom
-launchers, lint with the runner's exact `--rubric` and `--context-file`
-arguments in place of the task directory.
+1. Find the criterion in `reward-details.json`. Follow `artifacts_dir` to
+   the graded attempt, especially after a retry.
+2. Compare the instructions in `trajectory.json` and the actions in
+   `evidence.json` with `shots_judged`. Check what the Judge actually saw.
+3. Repeat the disputed action in both apps from fresh state. Record the
+   result and preserve the original grade.
 
-All three commands reject malformed placeholders. Only lint can leave keys
-unresolved when `--params` is omitted. Pass `--params params.json` to check
-every key, or `--json` for machine-readable results. Lint exits 0 on success
-and 1 for invalid input.
+<details>
+<summary>Example review from a saved OpenSCAD trial</summary>
 
-Lint never opens the app or assesses coverage. Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md)
-to review a workflow or investigate a trial. For a whole task, start with
-[local QA](../resources/skills/local-qa/SKILL.md). Neither review requires a separate model key.
+**Scope** — Trial `swe-m2_openscad-cuamut-inject-fd33c20d-16`, session 08,
+attempt `run_1`. This excerpt covers only `files_tabs.4` on a deliberately
+modified reference build.
+
+**Result** — The evidence supports the Reload pass. QA incomplete.
+The trial completed and earned 0.8993 on CUA. This control skipped the
+scripted suite and recorded a task reward of 0. It has no agent classification.
+
+**Findings** — `must_fix` · T1-03 · REASONED. The
+[shared rules](https://github.com/abundant-ai/swe-marathon-2/blob/f29ae9ee223877b936c63add6252fc0b4b3d4175/tasks/static/app_clone/openscad-rebuild/tests/cua/context.md#L67-L69)
+forbid file edits, but the
+[Reload check](https://github.com/abundant-ai/swe-marathon-2/blob/f29ae9ee223877b936c63add6252fc0b4b3d4175/tasks/static/app_clone/openscad-rebuild/tests/cua/sessions/08-files-tabs.toml#L38-L43)
+requires one. An Explorer that follows the ban could miss the test.
+Allow this specific setup edit. In the recorded trial, the Explorer
+appended a line at step 85 and both editors showed it at step 99.
+
+**Gaps** — This review used saved evidence. Replay the working build and
+one that ignores Reload with a fresh marker. Only the working build
+should show the new line.
+
+</details>
 
 ## Rejudge saved evidence
 
-Rejudging calls the configured Judge model again and can incur charges. It
-doesn't run the Explorer. Use the original rubric, parameters and context.
-Extract any trace archive first. Check `shots_judged` because missing frames
-can change the selection.
+Use `rejudge` to test a Judge change on saved evidence. If the Explorer
+missed the action or never captured the result, run the workflow again.
+Extract the matching attempt's traces, keep the original context and
+parameters, and compare `shots_judged`. Missing images can change the selection.
+
+For a single session without shared context or parameters, run the following
+from the repository root with the paths and model for your trial.
 
 ```bash
-uv run --project cua cua-verify rejudge \
+uv run --project cua --frozen cua-verify rejudge \
   --run-dir /path/to/verifier/run \
   --rubric /path/to/rubric.toml \
   --judge-model anthropic:claude-opus-4-6 \

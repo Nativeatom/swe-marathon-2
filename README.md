@@ -22,6 +22,11 @@ A single-step task starts from `instruction.md` at its root. Multi-step tasks
 keep the briefs under `steps/<step>/`. Authoring skills
 are in [resources/skills/](resources/skills/).
 
+For web or desktop tasks, see [how to write and grade GUI checks](cua/README.md).
+Ask your coding agent to use [local-qa](resources/skills/local-qa/SKILL.md)
+before upload and [cua-qa](resources/skills/cua-qa/SKILL.md) to investigate
+a GUI grade after a trial.
+
 ## Local setup and checks
 
 Use Python 3.13 and uv 0.13.7.

@@ -23,24 +23,28 @@ before an Oddish run.
 
 ## Report the review
 
-Use these Markdown headings. During [local QA](../local-qa/SKILL.md#7-record-and-report),
-fold the same information into its existing report.
+Write one Markdown report with the headings below. During
+[local QA](../local-qa/SKILL.md#7-record-and-report), merge GUI findings
+into the task report. Give the author a next action. Leave the recorded
+reward and any Oddish verdict unchanged.
 
 1. **Scope** — Name the stage, task version, local changes and workflows.
    Count sessions and criteria reviewed and builds exercised out of those available.
    Separate checks read from workflows exercised.
-2. **Result** — Before a trial, lead with **Instruction alignment**. Does
-   every check follow from the brief or an authorized source? Does the
-   grader verify each required outcome? Flag conflicting instructions and
-   checks that reject valid alternatives. Limit conclusions to the workflows
-   reviewed and say which questions remain open. After a trial, identify the
-   build, trial and graded attempt. Separate execution status, recorded
-   reward, CUA score and any hosted QA classification. Say whether the
-   evidence supports the grade. A missing reward is not zero.
+2. **Result** — Before a trial, lead with **Instruction alignment**. Name
+   any requirements the grader misses, unsupported checks, conflicts or
+   valid alternatives it rejects. Say what needs fixing before upload.
+   After a trial, identify the build, trial and graded attempt. Say which
+   decisions the evidence supports, contradicts or leaves unresolved.
+   Report execution status, task reward, CUA score and any hosted QA
+   classification separately. A missing reward is not zero.
 3. **Findings** — Use the [local finding format](../local-qa/references/shared-brief-template.md#how-to-report-your-final-message).
-   Report each cause once, most severe first. Cite the affected criteria,
-   input or trace, credit at stake, fix and retest. Distinguish DEMONSTRATED
-   from REASONED. A synthetic probe alone cannot establish a misgrade.
+   Report each cause once, most severe first. Use one row or short entry
+   per cause. Give its tier, checklist ID if applicable, affected criteria,
+   evidence, impact on credit and next action. Reuse an existing finding
+   ID when revisiting it. Separate DEMONSTRATED from REASONED. A synthetic
+   probe alone cannot establish a misgrade.
 4. **Gaps** — Name untested workflows, missing evidence and blocked replays.
-   State what would resolve each gap. Mark QA incomplete if a required
-   workflow remains unreviewed or you could only inspect saved traces.
+   State what would resolve each gap. Say **QA incomplete** in the result
+   if a required workflow remains unreviewed or only traces were available.
+   Otherwise limit any clean conclusion to what you actually exercised.
