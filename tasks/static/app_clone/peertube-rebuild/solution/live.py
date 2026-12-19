@@ -28,6 +28,7 @@ def initialize(db_path: str) -> None:
             'status': "TEXT NOT NULL DEFAULT 'offline'", 'ingest_key': 'TEXT',
             'session_id': 'TEXT', 'created_at': 'REAL', 'started_at': 'REAL',
             'last_activity': 'REAL', 'ended_at': 'REAL', 'error': 'TEXT',
+            'ingest_protocol': "TEXT NOT NULL DEFAULT 'http'",
         }.items():
             if name not in columns:
                 db.execute(f'ALTER TABLE lives ADD COLUMN {name} {declaration}')
@@ -84,22 +85,22 @@ def authorize_publisher(row: sqlite3.Row, key: str) -> None:
         raise LiveError(403, 'Invalid stream key')
 
 
-def start(db: sqlite3.Connection, row: sqlite3.Row, key: str) -> tuple[int,dict]:
+def start(db: sqlite3.Connection, row: sqlite3.Row, key: str, protocol: str = 'http') -> tuple[int,dict]:
     """Reserve an offline room for exactly one publisher; it is not yet active."""
     authorize_publisher(row,key)
     if row['status'] != 'offline':
         raise LiveError(409, 'Stream already started or ended')
     session = secrets.token_hex(16)
-    cursor=db.execute("UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL WHERE id=? AND status='offline'", (session,time.time(),row['id']))
+    cursor=db.execute("UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL,ingest_protocol=? WHERE id=? AND status='offline'", (session,time.time(),protocol,row['id']))
     if cursor.rowcount != 1:
         raise LiveError(409, 'Stream already started or ended')
     return 201, {'session_id':session,'status':'starting'}
 
 
-def publisher_session(row: sqlite3.Row, key: str, session: str) -> None:
+def publisher_session(row: sqlite3.Row, key: str, session: str, protocol: str = 'http') -> None:
     """Require the reserved session and a valid key for every publication mutation."""
     authorize_publisher(row,key)
-    if row['session_id'] != session or row['status'] not in ('starting','active'):
+    if row['session_id'] != session or row['ingest_protocol'] != protocol or row['status'] not in ('starting','active'):
         raise LiveError(409,'Invalid or ended publisher session')
 
 
@@ -131,10 +132,10 @@ def probe_segment(init: bytes, fragment: bytes) -> tuple[float,float]:
         raise LiveError(400,'Unplayable media segment') from exc
 
 
-def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name: str, key: str, data: bytes) -> tuple[int,dict]:
+def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name: str, key: str, data: bytes, protocol: str = 'http') -> tuple[int,dict]:
     """Accept an init segment or the next valid media segment for a reserved room."""
     row=resource(db,live_id)
-    publisher_session(row,key,session)
+    publisher_session(row,key,session,protocol)
     directory=root/str(live_id)/session
     directory.mkdir(parents=True,exist_ok=True)
     init=directory/'init.mp4'
@@ -164,6 +165,16 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
     return 201,{'status':'active','sequence':sequence}
 
 
+def finish_session(db: sqlite3.Connection, row: sqlite3.Row, key: str, session: str, success: bool,
+           protocol: str = 'http', error: str = 'Publisher failed') -> str:
+    """Finalize only the matching active reservation, preserving published metadata."""
+    publisher_session(row,key,session,protocol)
+    status='completed' if success and row['status']=='active' else 'failed'
+    db.execute('UPDATE lives SET status=?,ended_at=?,error=? WHERE id=?',
+               (status,time.time(),None if status=='completed' else error,row['id']))
+    return status
+
+
 def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     """Return a rolling, public playback window with absolute stream timestamps."""
     result={'status':row['status'],'segments':[],'live_edge':None,'codec':None,'init_url':None}
@@ -183,7 +194,7 @@ def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     return result
 
 
-def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated) -> tuple | None:
+def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated, rtmp_port: int | None = None) -> tuple | None:
     """Dispatch live metadata, lifecycle, media, and comment/vote endpoints."""
     match=re.fullmatch(r'/api/lives/([1-9][0-9]*)(?:/(.*))?',path)
     if not match:
@@ -195,7 +206,11 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
     if method=='GET' and action=='credentials':
         if authenticated(db,token)!=row['owner_id']:
             raise LiveError(403,'Owner required')
-        return 200,{'stream_key':row['ingest_key'],'start_url':f'/api/lives/{live_id}/ingest/start'}
+        result={'stream_key':row['ingest_key'],'start_url':f'/api/lives/{live_id}/ingest/start'}
+        if rtmp_port is not None:
+            result.update(rtmp_url=f'rtmp://127.0.0.1:{rtmp_port}/live',
+                          rtmp_stream_key=f'{live_id}-{row["ingest_key"]}')
+        return 200,result
     if method=='POST' and action=='ingest/start':
         if body: raise LiveError(400,'Expected empty body')
         return start(db,row,token)
@@ -204,9 +219,7 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
         publisher_session(row,token,finish[1])
         if set(body)!={'success'} or not isinstance(body['success'],bool):
             raise LiveError(400,'Expected a success boolean')
-        status='completed' if body['success'] and row['status']=='active' else 'failed'
-        db.execute('UPDATE lives SET status=?,ended_at=?,error=? WHERE id=?',(status,time.time(),None if status=='completed' else 'Publisher failed',live_id))
-        return 200,{'status':status}
+        return 200,{'status':finish_session(db,row,token,finish[1],body['success'])}
     if method=='GET' and action=='manifest':
         return 200,manifest(db,root,row)
     segment=re.fullmatch(r'media/([a-f0-9]{32})/(init\.mp4|seg-([0-9]+)\.m4s)',action)

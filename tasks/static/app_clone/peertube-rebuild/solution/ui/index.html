@@ -93,7 +93,12 @@
               <div class="live-heading"><h1 id="liveWatchTitle" class="watch-title">Live stream</h1><span id="liveStatus" class="live-status">offline</span></div>
               <p id="liveClock" class="watch-meta">Waiting for live media</p>
               <div class="watch-actions"><button id="goLiveButton" class="button primary">Go to live</button><button id="liveVoteButton" class="button subtle">↑ Upvote · 0</button></div>
-              <div id="livePublisherTools" class="card live-publisher" hidden><h3>Publisher details</h3><label for="liveStreamKey">Stream key (keep private)</label><input id="liveStreamKey" readonly type="password"><button id="revealLiveKey" class="button subtle">Show key</button><p class="helper" id="livePublishCommand"></p></div>
+              <div id="livePublisherTools" class="card live-publisher" hidden><h3>Publisher details</h3><label for="liveStreamKey">Stream key (keep private)</label><input id="liveStreamKey" readonly type="password"><button id="revealLiveKey" class="button subtle">Show key</button><div id="rtmpPublisherDetails" hidden>
+                <label for="rtmpServerUrl">RTMP server URL</label><input id="rtmpServerUrl" readonly>
+                <label for="rtmpStreamKey">RTMP stream key</label><input id="rtmpStreamKey" readonly type="password">
+                <button id="revealRtmpKey" class="button subtle" type="button">Show RTMP key</button>
+                <p class="helper">Use these values in your RTMP publisher, such as FFmpeg or OBS. Publish on the service host or use SSH forwarding to the RTMP port.</p>
+              </div><p class="helper" id="livePublishCommand"></p></div>
             </div>
             <aside class="watch-side card live-comments"><h2>Comments</h2><div id="liveComments"></div><form id="liveCommentForm"><label for="liveCommentText">Leave a comment</label><textarea id="liveCommentText" maxlength="1000" rows="3" required></textarea><button class="button primary full">Post comment</button></form><p id="liveSignInHint" class="helper" hidden>Sign in to comment or upvote.</p></aside>
           </div>

@@ -3,14 +3,17 @@ import argparse
 import base64
 import shutil
 import socket
+import signal
 from urllib.parse import urlsplit, parse_qs
 import binascii
 import html
+import os
 import uuid
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from media import initialize, process_video
 import live
+import rtmp
 import json
 import re
 import secrets
@@ -240,7 +243,8 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     if method == 'GET' and path in ui_files:
         filename, content_type = ui_files[path]
         return 200, (content_type, (Path(__file__).parent / 'ui' / filename).read_bytes())
-    live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated)
+    live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated,
+                              server.rtmp_gateway.port if server.rtmp_gateway else None)
     if live_result is not None:
         return live_result
     interaction_result = video_interactions(db, method, path, body, token)
@@ -323,16 +327,52 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
 
 class Handler(BaseHTTPRequestHandler):
     """Bounded JSON HTTP adapter with one database connection per request."""
+    protocol_version = 'HTTP/1.1'
+
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(30)
+
+    def log_request(self, code='-', size='-') -> None:
+        """Keep the private gateway callback path out of access logs."""
+        if self.path.startswith('/internal/rtmp/'):
+            self.log_message('RTMP notification %s', code)
+        else:
+            super().log_request(code, size)
+
+    def handle_rtmp_callback(self) -> tuple:
+        """Read the bounded, form-encoded notification from the RTMP gateway."""
+        gateway = self.server.rtmp_gateway
+        if gateway is None or self.command != 'POST':
+            raise Failure(404, 'Not found')
+        length = int(self.headers.get('Content-Length', '0'))
+        if not 0 < length <= 8192 or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
+            raise Failure(400, 'Invalid callback body')
+        self.connection.settimeout(3)
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise Failure(400, 'Incomplete callback body')
+        return gateway.callback(self.path, body)
+
     def handle_request(self) -> None:
         """Parse input, commit successful operations, and render a JSON response."""
         try:
             ingest_match = re.fullmatch(r'/api/lives/([1-9][0-9]*)/ingest/([a-f0-9]{32})/(init\.mp4|seg-[0-9]+\.m4s)', self.path)
-            if self.command == 'PUT' and ingest_match:
+            if self.path.startswith('/internal/rtmp/'):
+                status, result = self.handle_rtmp_callback()
+            elif self.command == 'PUT' and ingest_match:
                 status, result = self.ingest_live(ingest_match)
             else:
                 status, result = self.handle_json()
-        except (ValueError, UnicodeError): status,result = 400, {'error':'Malformed JSON or length'}
-        except (Failure, live.LiveError) as exc: status,result = exc.status, {'error':exc.message}
+        except (ValueError, UnicodeError):
+            self.close_connection = True
+            status,result = 400, {'error':'Malformed JSON or length'}
+        except (Failure, live.LiveError) as exc:
+            self.close_connection = True
+            status,result = exc.status, {'error':exc.message}
+        except socket.timeout:
+            self.close_connection = True
+            status,result = 408, {'error':'Request timed out'}
         if result is None:
             return
         self.send_result(status, result)
@@ -342,9 +382,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'POST' and urlsplit(self.path).path.endswith('/upload'):
             self.stream_upload()
             return 202, None
+        if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) > 1:
+            raise Failure(400, 'Use a single Content-Length')
         length = int(self.headers.get('Content-Length','0'))
         if not 0 <= length <= 32*1024*1024: raise Failure(400,'Invalid body length')
-        body = json.loads(self.rfile.read(length)) if length else {}
+        raw = self.rfile.read(length) if length else b''
+        if len(raw) != length: raise Failure(400,'Incomplete JSON body')
+        body = json.loads(raw) if raw else {}
         if not isinstance(body,dict): raise Failure(400,'Expected JSON object')
         auth = self.headers.get('Authorization','')
         token = auth[7:] if auth.startswith('Bearer ') else ''
@@ -363,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
             db.row_factory = sqlite3.Row
             live.publisher_session(live.resource(db,live_id),key,match[2])
         length = int(self.headers.get('Content-Length','0'))
-        if not 0 < length <= live.MAX_SEGMENT or self.headers.get('Transfer-Encoding'):
+        if not 0 < length <= live.MAX_SEGMENT or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
             raise Failure(400,'Expected bounded MP4 fragment with Content-Length')
         self.connection.settimeout(15)
         data = self.rfile.read(length)
@@ -381,31 +425,46 @@ class Handler(BaseHTTPRequestHandler):
         else:
             data = json.dumps(result).encode() if status != 204 else b''
         if isinstance(data, Path):
-            size=data.stat().st_size
-            start,end=0,size-1
-            range_header=self.headers.get('Range','')
-            if range_header:
-                found=re.fullmatch(r'bytes=(\d*)-(\d*)',range_header)
-                if not found: raise Failure(416,'Invalid range')
-                if found[1]: start=int(found[1]); end=min(int(found[2]) if found[2] else end,end)
-                elif found[2]: start=max(0,size-int(found[2]))
-                if start> end or start>=size: self.send_response(416); self.send_header('Content-Range',f'bytes */{size}'); self.end_headers(); return
-                status=206
-            with data.open('rb') as source:
+            try:
+                source = data.open('rb')
+            except FileNotFoundError:
+                self.send_result(404, {'error':'Media unavailable'})
+                return
+            with source:
+                size=os.fstat(source.fileno()).st_size
+                start,end=0,size-1
+                range_header=self.headers.get('Range','')
+                if range_header:
+                    found=re.fullmatch(r'bytes=(\d*)-(\d*)',range_header)
+                    if found and (found[1] or found[2]):
+                        if found[1]: start=int(found[1]); end=min(int(found[2]) if found[2] else end,end)
+                        elif found[2]: start=max(0,size-int(found[2]))
+                    if not found or not (found[1] or found[2]) or start>end or start>=size:
+                        self.send_response(416)
+                        self.send_header('Content-Range',f'bytes */{size}')
+                        self.send_header('Content-Length','0')
+                        self.end_headers()
+                        return
+                    status=206
                 source.seek(start)
                 self.send_response(status)
                 self.send_header('Content-Type',content_type)
                 self.send_header('Accept-Ranges','bytes')
                 self.send_header('Content-Length',str(end-start+1))
+                if self.path.startswith('/api/lives/'):
+                    self.send_header('Cache-Control','no-store')
                 if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
                 self.end_headers()
                 remaining=end-start+1
                 while remaining:
                     chunk=source.read(min(1024*1024,remaining))
-                    if not chunk:break
+                    if not chunk:
+                        self.close_connection=True
+                        break
                     try:
                         self.wfile.write(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, socket.timeout):
+                        self.close_connection=True
                         return
                     remaining-=len(chunk)
             return
@@ -413,8 +472,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type',content_type)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
+        if self.close_connection:
+            self.send_header('Connection','close')
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            self.close_connection=True
+
     def stream_upload(self) -> None:
         """Authenticate before streaming a bounded binary body to a private staging file.
 
@@ -474,6 +539,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--port',type=int,default=8080)
     parser.add_argument('--db',default='peertube.sqlite3')
+    parser.add_argument('--rtmp-port', type=int, help='Enable standard loopback RTMP ingestion')
+    parser.add_argument('--nginx', default='nginx', help='nginx executable with dynamic RTMP module support')
+    parser.add_argument('--rtmp-module', type=Path, default=Path('/usr/lib/nginx/modules/ngx_rtmp_module.so'))
+    parser.add_argument('--rtmp-max-width', type=int, default=1280, help='Maximum output live video width')
+    parser.add_argument('--rtmp-video-kbps', type=int, default=900, help='Nominal RTMP-to-browser video bitrate')
+
     args = parser.parse_args()
     with sqlite3.connect(args.db) as db:
         db.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL);
@@ -501,4 +572,27 @@ if __name__ == '__main__':
     server.media_root = Path(args.db).resolve().with_suffix('.media')
     server.media_root.mkdir(exist_ok=True)
     server.pool = ThreadPoolExecutor(max_workers=2)
-    server.serve_forever()
+    server.rtmp_gateway = None
+    if args.rtmp_port is not None:
+        if not 1 <= args.rtmp_port <= 65535:
+            parser.error('RTMP port must be between 1 and 65535')
+        if not 320 <= args.rtmp_max_width <= 1920 or args.rtmp_max_width % 2:
+            parser.error('RTMP width must be even and between 320 and 1920')
+        if not 200 <= args.rtmp_video_kbps <= 5000:
+            parser.error('RTMP video bitrate must be between 200 and 5000 kbps')
+        server.rtmp_gateway = rtmp.Gateway(server, args.rtmp_port, args.nginx, args.rtmp_module,
+                                           args.rtmp_max_width, args.rtmp_video_kbps)
+
+    def stop_service(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop_service)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if server.rtmp_gateway is not None:
+            server.rtmp_gateway.close()
+        server.server_close()
+

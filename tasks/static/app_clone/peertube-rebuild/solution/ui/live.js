@@ -1,7 +1,7 @@
 "use strict";
 
 /** Playback state for a single room; no saved viewer timestamp is used. */
-const livePlayback = { generation: 0, timer: null, source: null, buffer: null, url: null, lastSequence: null, edge: null, voted: false };
+const livePlayback = { generation: 0, timer: null, source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null, voted: false };
 
 /** Release the current MediaSource and invalidate asynchronous work. */
 function resetLiveMedia() {
@@ -12,7 +12,7 @@ function resetLiveMedia() {
   video.removeAttribute("src");
   video.load();
   if (livePlayback.url) URL.revokeObjectURL(livePlayback.url);
-  Object.assign(livePlayback, { source: null, buffer: null, url: null, lastSequence: null, edge: null });
+  Object.assign(livePlayback, { source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null });
 }
 
 /** Leave a public live route and cancel its playback polling. */
@@ -20,6 +20,9 @@ function closeLive() {
   resetLiveMedia();
   state.liveId = null;
   element("liveStreamKey").value = "";
+  element("rtmpPublisherDetails").hidden = true;
+  element("rtmpServerUrl").value = "";
+  element("rtmpStreamKey").value = "";
   if (location.pathname.startsWith("/live/")) history.replaceState(null, "", "/app");
 }
 
@@ -46,6 +49,9 @@ async function restartLive() {
   element("livePlayerMessage").textContent = "Waiting for live media…";
   element("livePublisherTools").hidden = true;
   element("liveStreamKey").value = "";
+  element("rtmpPublisherDetails").hidden = true;
+  element("rtmpServerUrl").value = "";
+  element("rtmpStreamKey").value = "";
   try {
     const room = await api(`/api/lives/${id}`);
     if (generation !== livePlayback.generation) return;
@@ -58,6 +64,13 @@ async function restartLive() {
       element("liveStreamKey").value = details.stream_key;
       element("liveStreamKey").type = "password";
       element("revealLiveKey").textContent = "Show key";
+      element("rtmpPublisherDetails").hidden = !details.rtmp_url;
+      if (details.rtmp_url) {
+        element("rtmpServerUrl").value = details.rtmp_url;
+        element("rtmpStreamKey").value = details.rtmp_stream_key;
+        element("rtmpStreamKey").type = "password";
+        element("revealRtmpKey").textContent = "Show RTMP key";
+      }
       element("livePublishCommand").textContent = `On the server, set PEERTUBE_STREAM_KEY and run: python3 solution/publish_live.py --live-id ${id} --input ~/test-videos/spring.webm`;
     }
     element("liveCommentForm").hidden = !state.user;
@@ -68,27 +81,55 @@ async function restartLive() {
 
 /** Fetch a media asset through the public rolling-window endpoint. */
 async function mediaBytes(url) {
-  const response = await fetch(url, {cache:"no-store"});
+  const response = await fetch(url, {cache:"no-store",signal:AbortSignal.timeout(8000)});
   if (!response.ok) throw new Error(`Live media HTTP ${response.status}`);
   return response.arrayBuffer();
 }
 
-/** Wait for one asynchronous SourceBuffer append to finish. */
-function appendLive(buffer, bytes) {
+/** Wait for a SourceBuffer mutation to finish or fail. */
+function updateBuffer(buffer, operation) {
   return new Promise((resolve,reject) => {
-    const done = () => { buffer.removeEventListener("error", failed); resolve(); };
-    const failed = () => { buffer.removeEventListener("updateend", done); reject(new Error("Unable to decode live media")); };
-    buffer.addEventListener("updateend",done,{once:true});
-    buffer.addEventListener("error",failed,{once:true});
-    try { buffer.appendBuffer(bytes); } catch (error) { buffer.removeEventListener("updateend",done); buffer.removeEventListener("error",failed); reject(error); }
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      buffer.removeEventListener("updateend",done);
+      buffer.removeEventListener("error",failed);
+      buffer.removeEventListener("abort",failed);
+    };
+    const done = () => { cleanup(); resolve(); };
+    const failed = () => { cleanup(); reject(new Error("Unable to update live media")); };
+    buffer.addEventListener("updateend",done);
+    buffer.addEventListener("error",failed);
+    buffer.addEventListener("abort",failed);
+    timer=setTimeout(failed,5000);
+    try { operation(); } catch (error) { cleanup(); reject(error); }
   });
 }
 
-/** Initialize a fresh MediaSource from the current codec and the newest complete fragment. */
+function appendLive(buffer, bytes) {
+  return updateBuffer(buffer,()=>buffer.appendBuffer(bytes));
+}
+
+/** Seek near the most recent buffered timestamp, with a small playback cushion. */
+function seekLiveEdge(video,buffer) {
+  if (!buffer.buffered.length) return;
+  const last=buffer.buffered.length-1;
+  const start=buffer.buffered.start(last), end=buffer.buffered.end(last);
+  video.currentTime=Math.max(start+0.05,end-3);
+}
+
+/** Fetch only recent published fragments before replacing an existing player. */
 async function joinLive(manifest, generation) {
   const video=element("livePlayer");
   const mime=`video/mp4; codecs="${manifest.codec}"`;
   if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) throw new Error(`Browser cannot play ${mime}`);
+  const recent=manifest.segments.slice(-2);
+  const initPromise=livePlayback.initUrl===manifest.init_url && livePlayback.initBytes
+    ? Promise.resolve(livePlayback.initBytes) : mediaBytes(manifest.init_url);
+  const [init,...fragments]=await Promise.all([initPromise,...recent.map(s=>mediaBytes(s.url))]);
+  if (generation!==livePlayback.generation) return;
+  livePlayback.initUrl=manifest.init_url;
+  livePlayback.initBytes=init;
   if (livePlayback.url) URL.revokeObjectURL(livePlayback.url);
   const source=new MediaSource();
   livePlayback.source=source;
@@ -106,48 +147,53 @@ async function joinLive(manifest, generation) {
   source.duration=Infinity;
   const buffer=source.addSourceBuffer(mime);
   livePlayback.buffer=buffer;
-  const init=await mediaBytes(manifest.init_url);
-  if (generation!==livePlayback.generation) return;
   await appendLive(buffer,init);
-  const newest=manifest.segments.at(-1);
-  const bytes=await mediaBytes(newest.url);
-  if (generation!==livePlayback.generation) return;
-  await appendLive(buffer,bytes);
-  if (generation!==livePlayback.generation) return;
-  livePlayback.lastSequence=newest.sequence;
-  if (buffer.buffered.length) {
-    video.currentTime=buffer.buffered.start(0)+0.05;
-    if (source.setLiveSeekableRange) source.setLiveSeekableRange(buffer.buffered.start(0),buffer.buffered.end(0));
+  for (let index=0; index<fragments.length; index++) {
+    if (generation!==livePlayback.generation) return;
+    await appendLive(buffer,fragments[index]);
+    if (generation!==livePlayback.generation) return;
+    livePlayback.lastSequence=recent[index].sequence;
+  }
+  seekLiveEdge(video,buffer);
+  if (buffer.buffered.length && source.setLiveSeekableRange) {
+    source.setLiveSeekableRange(buffer.buffered.start(0),buffer.buffered.end(buffer.buffered.length-1));
   }
   video.play().catch(()=>{});
 }
 
-/** Append consecutive fragments, jumping to the live edge if the viewer falls behind. */
+/** Fetch missing fragments concurrently, append in sequence, and catch up in the same player. */
 async function advanceLive(manifest,generation) {
   const video=element("livePlayer");
   const first=manifest.segments[0];
-  if (!livePlayback.buffer || livePlayback.lastSequence<first.sequence-1 || manifest.live_edge-video.currentTime>8) {
+  if (!livePlayback.buffer || livePlayback.lastSequence===null || livePlayback.lastSequence<first.sequence-1) {
     await joinLive(manifest,generation);
     return;
   }
   const buffer=livePlayback.buffer;
-  for (const fragment of manifest.segments.filter(s=>s.sequence>livePlayback.lastSequence)) {
-    const bytes=await mediaBytes(fragment.url);
-    if (generation!==livePlayback.generation) return;
-    await appendLive(buffer,bytes);
-    if (generation!==livePlayback.generation) return;
-    livePlayback.lastSequence=fragment.sequence;
+  const missing=manifest.segments.filter(s=>s.sequence>livePlayback.lastSequence);
+  if (missing.length>3) {
+    await joinLive(manifest,generation);
+    return;
   }
-  if (buffer.buffered.length) {
-    const start=buffer.buffered.start(0), end=buffer.buffered.end(buffer.buffered.length-1);
-    if (livePlayback.source.setLiveSeekableRange) livePlayback.source.setLiveSeekableRange(Math.max(start,end-12),end);
-    if (video.currentTime-start>20 && !buffer.updating) buffer.remove(start,video.currentTime-12);
+  const fragments=await Promise.all(missing.map(fragment=>mediaBytes(fragment.url)));
+  for (let index=0; index<fragments.length; index++) {
+    if (generation!==livePlayback.generation) return;
+    await appendLive(buffer,fragments[index]);
+    if (generation!==livePlayback.generation) return;
+    livePlayback.lastSequence=missing[index].sequence;
+  }
+  if (generation!==livePlayback.generation || !buffer.buffered.length) return;
+  const start=buffer.buffered.start(0), end=buffer.buffered.end(buffer.buffered.length-1);
+  if (end-video.currentTime>8) seekLiveEdge(video,buffer);
+  if (livePlayback.source.setLiveSeekableRange) livePlayback.source.setLiveSeekableRange(Math.max(start,end-12),end);
+  if (video.currentTime-start>20 && !buffer.updating) {
+    await updateBuffer(buffer,()=>buffer.remove(start,video.currentTime-12));
   }
 }
 
 /** Update comments and the current user's upvote state from the server. */
 async function refreshLiveInteractions(id,generation) {
-  const result=await api(`/api/lives/${id}/interactions`);
+  const result=await api(`/api/lives/${id}/interactions`,{signal:AbortSignal.timeout(8000)});
   if (generation!==livePlayback.generation) return;
   livePlayback.voted=result.upvoted;
   const button=element("liveVoteButton");
@@ -166,14 +212,18 @@ async function refreshLiveInteractions(id,generation) {
 
 /** Poll a room's current media manifest and interaction state without keeping a saved position. */
 async function liveTick(id,generation) {
+  const tickStarted=performance.now();
+  let shouldPoll=true;
   try {
-    const manifest=await api(`/api/lives/${id}/manifest`);
+    const manifest=await api(`/api/lives/${id}/manifest`,{signal:AbortSignal.timeout(8000)});
     if (generation!==livePlayback.generation) return;
     const status=element("liveStatus");
     status.textContent=manifest.status;
     status.classList.toggle("active",manifest.status==="active");
+    const interactions=refreshLiveInteractions(id,generation).catch(()=>{});
     if (manifest.status==="active" && manifest.segments.length) {
       livePlayback.edge=manifest.live_edge;
+      element("liveClock").textContent=`Playing ${duration(element("livePlayer").currentTime)} · Live edge ${duration(manifest.live_edge)}`;
       await advanceLive(manifest,generation);
       if (generation!==livePlayback.generation) return;
       const video=element("livePlayer");
@@ -186,12 +236,13 @@ async function liveTick(id,generation) {
       element("livePlayerMessage").textContent=manifest.status==="offline" ? "Waiting for the publisher…" : manifest.status==="starting" ? "Publisher connecting…" : `Stream ${manifest.status}`;
       element("liveClock").textContent=manifest.status==="completed" ? "Live stream ended" : "No active live media";
       element("goLiveButton").disabled=true;
+      shouldPoll=!["completed","failed"].includes(manifest.status);
     }
-    await refreshLiveInteractions(id,generation);
+    await interactions;
   } catch (error) {
     if (generation===livePlayback.generation) element("liveClock").textContent=`Reconnecting: ${error.message}`;
   } finally {
-    if (generation===livePlayback.generation) livePlayback.timer=setTimeout(()=>liveTick(id,generation),900);
+    if (shouldPoll && generation===livePlayback.generation) livePlayback.timer=setTimeout(()=>liveTick(id,generation),Math.max(100,900-(performance.now()-tickStarted)));
   }
 }
 
@@ -202,6 +253,11 @@ function setupLiveUI() {
   element("revealLiveKey").addEventListener("click",()=>{
     const key=element("liveStreamKey"); key.type=key.type==="password"?"text":"password";
     element("revealLiveKey").textContent=key.type==="password"?"Show key":"Hide key";
+  });
+  element("revealRtmpKey").addEventListener("click",()=>{
+    const key=element("rtmpStreamKey");
+    key.type=key.type==="password"?"text":"password";
+    element("revealRtmpKey").textContent=key.type==="password"?"Show RTMP key":"Hide RTMP key";
   });
   element("liveVoteButton").addEventListener("click",async()=>{
     try { await api(`/api/lives/${state.liveId}/upvote`,{method:livePlayback.voted?"DELETE":"PUT"}); await refreshLiveInteractions(state.liveId,livePlayback.generation); }
