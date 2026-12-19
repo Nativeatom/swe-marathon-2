@@ -35,11 +35,26 @@ Label simulations and alternate builds. Confirm new cases on the task build
 before claiming coverage there. Where a specification governs, derive
 expectations from it and flag unresolved discrepancies.
 
+## Check for reference leaks
+
+Read the rules for development, build and grading separately. Inspect the
+packaged environment as the solver. Look for private sources, history, build
+caches, tests or expected outputs bundled with public examples. Running an
+approved reference during development is legitimate.
+
+If the clone must run independently, rebuild from the submitted files in a
+clean environment. Try a fresh input with the reference and its outputs
+unavailable to the clone. Check what actually ran and produced the result.
+In the [hackability assessment](../../requirement.md#hackability-assessment),
+distinguish unexpected access, observed use and any effect on the grade.
+
 ## Find what the suite misses
 
 Trace important workflows from input to earned credit. Check what the packaged
-grader selects, skips, normalizes and compares. Follow generated files back
-to their maintained source. Check other test families before claiming a gap.
+grader selects, skips, normalizes and compares. Reconcile selected cases
+with recorded results so a missing test cannot silently raise the score.
+Trace generated files to their source. Check other test families before
+claiming a gap.
 If only the generator is available, report the gap there and leave the
 contents of private bundles unverified.
 
@@ -69,9 +84,9 @@ State which subset ran and keep missing measurements separate from zero.
    Investigate flaky results and false failures. Verify that independent
    working features keep their credit.
 4. Rerun the affected suite. Compare the faults caught, coverage and cost
-   with the baseline. Check that sampling or weighting still gives each
-   feature its intended share. A new case can catch a wrong result on a line
-   already covered. Drop cases that just duplicate existing evidence.
+   with the baseline. Check each feature's share of the reward after sampling
+   and weighting. What does each interactive check add to the scripted ones?
+   Keep cases that expose new faults even on covered lines. Drop duplicates.
 
 Continue while important gaps can be closed within scope. Stop when further
 cases repeat existing evidence or a specific constraint prevents progress.
