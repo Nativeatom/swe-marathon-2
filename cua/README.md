@@ -210,8 +210,10 @@ CUA_AUDIT_MODEL='<provider:model>' uv run --project cua --frozen pytest -q cua/t
 
 ## Inspect a trial
 
-For a single grade, [review the trace](../resources/skills/cua-qa/SKILL.md#review-trial-evidence)
-alongside `reward-details.json`. To try this locally, run the
+For post-trial QA, [exercise each submission](../resources/skills/cua-qa/SKILL.md#interactive-post-trial-qa)
+before looking at its grade. For a question about a saved grade,
+[review the trace](../resources/skills/cua-qa/SKILL.md#review-trial-evidence)
+alongside `reward-details.json`. To try trace review locally, run the
 [example](examples/qa/demo.py) from the repository root. It uses real Chromium
 on loopback and scripted models.
 

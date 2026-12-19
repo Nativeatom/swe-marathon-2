@@ -52,9 +52,12 @@ package or failed infrastructure setup is not an agent result.
 
 When hosted QA is enabled, Oddish audits the task version and carries those
 findings into its review of eligible agent trials. See `references/qa-contract.md`
-beside the installed skill. For a [CUA review](skills/cua-qa/SKILL.md#review-trial-evidence),
-start with `oddish qa findings <task_id> --json` and check the version. Use
-`oddish status <trial_id> --json` for the full trial classification and evidence.
+beside the installed skill. Hosted analysis runs in its own sandbox. It
+doesn't launch the submitted app for [interactive CUA QA](skills/cua-qa/SKILL.md#interactive-post-trial-qa).
+
+For each CUA submission, review the running build first. Then compare your
+observations with `oddish qa findings <task_id> --json` and check the version.
+Use `oddish status <trial_id> --json` for the full classification and evidence.
 
 Keep preflight results, Oddish QA verdicts, trial rewards, and artifact review
 separate in the author notes and PR. Tie them to the task revision or bundle hash.
