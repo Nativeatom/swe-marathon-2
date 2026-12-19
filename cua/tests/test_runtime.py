@@ -43,6 +43,7 @@ from cua_verifier import (
     run_cua,
     run_guarded_bash,
     select_shots_for_criterion,
+    validate_controls,
     write_reward_outputs,
 )
 from cua_verifier.audit import CheckCode, _Finding, _validate_quotes
@@ -97,7 +98,9 @@ class _DemoPageHandler(BaseHTTPRequestHandler):
         html = (
             b"<html><body>"
             b"<h1 id='title'>Demo App</h1>"
-            b"<button id='btn' onclick=\"if(confirm('Sure?')){document.getElementById('title').textContent='Confirmed';}\">Go</button>"
+            b"<button id='btn' onclick=\"if(confirm('Sure?')){"
+            b"document.getElementById('title').textContent='Confirmed';"
+            b"document.body.style.background='green';}\">Go</button>"
             b"</body></html>"
         )
         self.send_response(200)
@@ -650,9 +653,9 @@ def test_model_viewport_scaling_and_explorer_roundtrip(tmp_path: Path) -> None:
 
 
 def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
+    """Follow a temporary UI change through Chromium, grading, validation and rejudging."""
     server, url = _start_demo_server()
     explorer_turns = 0
-    judge_images_seen = 0
 
     def explorer_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         nonlocal explorer_turns
@@ -702,16 +705,22 @@ def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
         )
 
     def judge_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        nonlocal judge_images_seen
-        for msg in messages:
-            if isinstance(msg, ModelRequest):
-                for part in msg.parts:
-                    if isinstance(part, UserPromptPart) and isinstance(
-                        part.content, list
-                    ):
-                        judge_images_seen += sum(
-                            1 for item in part.content if isinstance(item, BinaryImage)
-                        )
+        """Check that the Judge can see confirmation and its disappearance on reload."""
+        frames = (
+            item.data
+            for msg in messages
+            if isinstance(msg, ModelRequest)
+            for part in msg.parts
+            if isinstance(part, UserPromptPart) and isinstance(part.content, list)
+            for item in part.content
+            if isinstance(item, BinaryImage)
+        )
+        backgrounds = []
+        for frame in frames:
+            with Image.open(io.BytesIO(frame)) as image:
+                backgrounds.append(image.convert("RGB").getpixel((0, 0)))
+        assert backgrounds[0] == backgrounds[-1] == (255, 255, 255)
+        assert (0, 128, 0) in backgrounds[1:-1]
         output_tool = info.output_tools[0].name
         return ModelResponse(
             parts=[
@@ -730,19 +739,12 @@ def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
         )
 
     try:
-        rubric = Rubric(
-            sessions=[
-                SessionSpec(
-                    id="dialog",
-                    criteria=[
-                        Criterion(
-                            id="dialog_flow",
-                            description="Clicking Go handles confirm dialog and reloads cleanly.",
-                        )
-                    ],
-                )
-            ]
+        session = tmp_path / "dialog.toml"
+        session.write_text(
+            '[[criterion]]\nid = "dialog_flow"\n'
+            'description = "Clicking Go handles confirm dialog and reloads cleanly."\n'
         )
+        rubric = load_rubric(session)
         explorer = PydanticAiExplorer(FunctionModel(explorer_model))
         judge = MultimodalJudge(FunctionModel(judge_model))
         out_dir = tmp_path / "run"
@@ -763,7 +765,6 @@ def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
         assert "dialog_flow-after_confirm.png" in report.verdicts[0].shots_judged
         assert len(report.sessions[0].timeline) >= 4
         assert report.sessions[0].usage is not None
-        assert judge_images_seen >= 2
         assert report.sessions[0].trajectory_path is not None
         traj_file = (
             Path(report.sessions[0].artifacts_dir) / report.sessions[0].trajectory_path
@@ -788,16 +789,23 @@ def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
         assert (verifier_dir / "reward-details.json").is_file()
         assert not (verifier_dir / "cua_error.json").exists()
 
+        manifest = tmp_path / "controls.json"
+        manifest.write_text(
+            '{"version":1,"task":"dialog","cases":['
+            '{"id":"verifier","kind":"reference","expected":{"dialog_flow":"pass"}}]}'
+        )
+        assert validate_controls(manifest, tmp_path, rubric=session).counts == {
+            "match": 1
+        }
+
         # Relocate run dir and remove original to simulate downloaded Oddish artifacts.
         relocated = tmp_path / "downloaded_run"
         shutil.copytree(out_dir, relocated)
         shutil.rmtree(out_dir)
-        judge_images_seen = 0
         rejudged = asyncio.run(rejudge_run(relocated, rubric, judge))
         assert rejudged.backend == "rejudge"
         assert rejudged.reward == 1.0
         assert rejudged.verdicts[0].status == "pass"
-        assert judge_images_seen >= 2
         assert "dialog_flow-after_confirm.png" in rejudged.verdicts[0].shots_judged
     finally:
         server.shutdown()

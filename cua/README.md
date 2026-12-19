@@ -214,97 +214,48 @@ For post-trial QA, use the grade, tests, source and trace to decide what to
 [try in each submission](../resources/skills/cua-qa/SKILL.md#interactive-post-trial-qa).
 For a question about a saved grade,
 [review the trace](../resources/skills/cua-qa/SKILL.md#review-trial-evidence)
-alongside `reward-details.json`. To try trace review locally, run the
-[example](examples/qa/demo.py) from the repository root. It uses real Chromium
-on loopback and scripted models.
-
-```bash
-uv run --project cua playwright install chromium
-example=cua/examples/qa
-runs="$(mktemp -d)/runs"
-uv run --project cua python "$example/demo.py" "$runs"
-echo "$runs"
-```
-
-Open `cua_traces/settings/run_1/shots/` under both `working/` and `forgetful/`.
-Both indicators turn green in `save-clicked.png`. Only the working one stays
-green in `save-reloaded.png`. Check which screenshots reached the Judge in
-each report's `shots_judged`. The first screenshot alone would miss the bug.
+alongside `reward-details.json`. A Save confirmation can appear even when
+the edit disappears on reload. Check which frames reached the Judge in
+`shots_judged` and record the cause in the existing QA findings.
 
 ## Validate saved runs
 
-Use `validate` when you want to repeat a comparison against [known
-expectations](examples/qa/controls.json). Start each build from fresh state.
-Keep labels, revealing variant names and mutation scripts out of the app
-and files or commands accessible to either model. The comparison runs
-after grading and cannot enforce that separation. Place each report and
-its traces under `$runs/<case-id>/` on the reviewer's machine.
-
-```bash
-uv run --project cua cua-verify validate \
-  --manifest "$review/controls.json" --runs-dir "$runs" \
-  --rubric "$sessions" --context-file "$context" --out "$review/check.json"
-```
-
-- Set `version` to 1 and name the `task`. An optional integer `seed` must match
-  every selected report. Repeat `--case ID` to check a subset.
-- Give each case a unique `id`, a `kind` (reference, mutant, stub, injection or
-  agent_submission) and `expected` verdicts. Label only verified criteria.
-  A reference expects passes. A mutant needs a fail or partial. Use
-  `{"*":"pass","save":"fail"}` only if every other criterion should pass.
-- Supply the original rubric and shared context, if any. The command checks
-  the digest after resolving saved parameters. For archived runs without
-  rubric files, pin each case's 12-character `rubric_sha256` and use explicit
-  criterion IDs. This only checks the pin.
-
-Read each case's `error` before interpreting `counts`. A comparison is a
-`match`, `mismatch` or `unavailable`. Inspect `actual` for a missing verdict,
-exclusion or insufficient evidence. A match alone cannot establish that a
-defect caused the failure.
-
-| Exit | Meaning |
-| --- | --- |
-| 0 | All selected labels matched and any required review is complete. |
-| 1 | A grade differed or a reviewer found an unrelated cause. |
-| 2 | Invalid input, incomplete evidence or missing required review. This takes precedence over 1. |
-
-<details>
-<summary>Optional sign-off using the example above</summary>
-
-Use the saved example runs to try a repeatable check.
-
-```bash
-check_controls() {
-  uv run --project cua cua-verify validate --manifest "$example/controls.json" \
-    --rubric "$example/settings.toml" --runs-dir "$runs" "$@"
-}
-check_controls --out "$runs/check.json"
-```
-
-Both labels match, so this exits 0. Add `--require-review` for sign-off.
-It exits 2 while an expected non-pass or mismatch still has `needs_review` set.
-If the screenshots confirm the behavior, save this as `$runs/review.json` using the
-forgetful case's `review_key` from `check.json`.
+For repeated comparisons, put each saved `reward-details.json` under
+`runs/<case-id>/` and write the known expectations in a private `controls.json`.
+For example, these cases check only the `save` criterion.
 
 ```json
 {
-  "forgetful": {
-    "review_key": "paste the key here",
-    "criteria": {
-      "save": {"outcome": "confirmed", "evidence": "Green after Save, red on reload. The working build stays green."}
-    }
-  }
+  "version": 1,
+  "task": "editor",
+  "cases": [
+    {"id": "working", "kind": "reference", "expected": {"save": "pass"}},
+    {"id": "lost-edit", "kind": "mutant", "expected": {"save": "fail"}}
+  ]
 }
 ```
 
-Run `check_controls --require-review --review "$runs/review.json"` for exit 0.
-Reviews bind to the labels and saved report. A stale key blocks validation.
-Use `inactive`, `unreached` or `unclear` for inconclusive cases and `unrelated`
-for a failure caused by another defect. Only a confirmed mismatch gets a
-`mistake` of `false_pass`, `false_failure` or `grade_disagreement` (partial vs fail).
-Reviews never change grades or make missing evidence count as a match.
+```bash
+uv run --project cua cua-verify validate \
+  --manifest controls.json --runs-dir runs \
+  --rubric "$sessions" --context-file "$context"
+```
 
-</details>
+- Keep labels and revealing variant names outside the graded environment.
+  Use `{"*":"pass","save":"fail"}` only if every other criterion should pass.
+- Supply the original rubric and shared context, if any. The command checks
+  the rubric digest using saved parameters. For archived runs without a
+  rubric, pin each case's 12-character `rubric_sha256` and label criteria
+  explicitly. An optional top-level `seed` must match every selected run.
+- Use `--case ID` to select a case and `--out check.json` to save the report.
+  Read each case's `error` before interpreting `counts`. A match alone cannot
+  establish that a defect caused the failure.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All selected labels matched. |
+| 1 | At least one grade differed. |
+| 2 | Invalid input or unavailable evidence. This takes precedence over 1. |
 
 ## Development
 

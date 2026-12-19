@@ -2,19 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections import Counter
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    BaseModel,
-    Field,
-    TypeAdapter,
-    computed_field,
-    model_validator,
-)
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 from cua_verifier.schema import (
     Criterion,
@@ -65,32 +58,17 @@ class ControlManifest(BaseModel, extra="forbid"):
         return self
 
 
-class Review(BaseModel, extra="forbid"):
-    """Independent assessment of why one criterion got its result."""
-
-    outcome: Literal["confirmed", "unreached", "inactive", "unrelated", "unclear"]
-    evidence: Nonblank
-
-
-class CaseReview(BaseModel, extra="forbid"):
-    """Bind an investigation to the exact case and reward-details file reviewed."""
-
-    review_key: str
-    criteria: dict[Nonblank, Review] = Field(min_length=1)
-
-
 class Comparison(BaseModel):
-    """The observed verdict and independent QA diagnosis for one labeled criterion."""
+    """One expected verdict and the evidence saved by the verifier."""
 
     criterion_id: str
     expected: Verdict
     actual: CriterionVerdict | None
-    review: Review | None
 
     @computed_field
     @property
     def outcome(self) -> Literal["match", "mismatch", "unavailable"]:
-        """Compare the saved verdict with the label independently of any review."""
+        """Keep missing or insufficient evidence separate from a grade mismatch."""
         if (
             self.actual is None
             or self.actual.excluded
@@ -98,40 +76,6 @@ class Comparison(BaseModel):
         ):
             return "unavailable"
         return "match" if self.actual.status == self.expected else "mismatch"
-
-    @computed_field
-    @property
-    def mistake(
-        self,
-    ) -> Literal["false_pass", "false_failure", "grade_disagreement"] | None:
-        """Classify only mismatches confirmed against independent evidence."""
-        if (
-            self.outcome != "mismatch"
-            or not self.review
-            or self.review.outcome != "confirmed"
-        ):
-            return None
-        if self.expected == "pass":
-            return "false_failure"
-        if self.actual and self.actual.status == "pass":
-            return "false_pass"
-        return "grade_disagreement"
-
-    @computed_field
-    @property
-    def needs_review(self) -> bool:
-        """Flag a comparable result that still needs evidence for sign-off."""
-        if self.review or self.outcome == "unavailable":
-            return False
-        return self.expected != "pass" or self.outcome == "mismatch"
-
-    def exit_code(self, require_review: bool) -> int:
-        """Keep incomplete evidence distinct from a wrong grade or an unrelated failure."""
-        if self.outcome == "unavailable" or (require_review and self.needs_review):
-            return 2
-        if self.review and self.review.outcome != "confirmed":
-            return 1 if self.review.outcome == "unrelated" else 2
-        return int(self.outcome == "mismatch")
 
 
 class CaseResult(BaseModel):
@@ -141,7 +85,6 @@ class CaseResult(BaseModel):
     kind: str
     details: str
     error: str | None = None
-    review_key: str | None = None
     explorer_model: str | None = None
     judge_model: str | None = None
     provenance: dict[str, str] = Field(default_factory=dict)
@@ -155,7 +98,6 @@ class ValidationReport(BaseModel):
     version: Literal[1] = 1
     task: str
     cases: list[CaseResult]
-    require_review: bool = False
 
     @computed_field
     @property
@@ -169,16 +111,10 @@ class ValidationReport(BaseModel):
     @property
     def exit_code(self) -> int:
         """Return 2 for incomplete results, 1 for discrepancies and 0 for a clean run."""
-        if any(case.error or not case.comparisons for case in self.cases):
+        counts = self.counts
+        if not counts or "unavailable" in counts or any(c.error for c in self.cases):
             return 2
-        return max(
-            (
-                row.exit_code(self.require_review)
-                for case in self.cases
-                for row in case.comparisons
-            ),
-            default=2,
-        )
+        return 1 if "mismatch" in counts else 0
 
     @computed_field
     @property
@@ -238,7 +174,6 @@ def _check_report(
     seed: int | None,
     rubric: Path | None,
     context: str,
-    review: CaseReview | None,
 ) -> CaseResult:
     """Check an existing run against a resolved rubric or a pinned historical hash.
 
@@ -249,13 +184,11 @@ def _check_report(
         seed: Required run seed, if specified.
         rubric: TOML file or directory. Omit only with a pinned historical hash.
         context: Raw session context used to compute the runtime rubric digest.
-        review: Optional case-specific review with matching review key.
 
     Returns:
         Comparisons and provenance. Raises ValueError or OSError on unusable reports.
     """
-    raw = path.read_bytes()
-    data = json.loads(raw, object_pairs_hook=_unique)
+    data = json.loads(path.read_bytes(), object_pairs_hook=_unique)
     report = CuaReport.model_validate(data)
     verdicts = {v.criterion_id: v for v in report.verdicts}
     if len(verdicts) != len(report.verdicts):
@@ -283,15 +216,10 @@ def _check_report(
         unknown = verdicts.keys() - {c.id for c in resolved.criteria}
         if unknown:
             raise ValueError(f"Unexpected verdict IDs: {sorted(unknown)}")
-    key = hashlib.sha256(case.model_dump_json().encode() + b"\0" + raw).hexdigest()
-    if review and review.review_key != key:
-        raise ValueError("Stale review. Reinspect the current labels and run.")
-    reviews = review.criteria if review else {}
     return CaseResult(
         case_id=case.id,
         kind=case.kind,
         details=str(path),
-        review_key=key,
         explorer_model=report.explorer_model_resolved or report.explorer_model,
         judge_model=report.judge_model_resolved or report.judge_model,
         provenance=report.provenance,
@@ -301,7 +229,6 @@ def _check_report(
                 criterion_id=cid,
                 expected=status,
                 actual=verdicts.get(cid),
-                review=reviews.get(cid),
             )
             for cid, status in labels.items()
         ],
@@ -314,8 +241,6 @@ def validate_controls(
     *,
     rubric: Path | None = None,
     context_file: Path | None = None,
-    review: Path | None = None,
-    require_review: bool = False,
     case_ids: list[str] | None = None,
 ) -> ValidationReport:
     """Compare private expectations with reports from the normal task runner.
@@ -325,15 +250,13 @@ def validate_controls(
         runs_dir: Root containing CASE/reward-details.json.
         rubric: Actual session TOML file or directory, required unless every selected case pins a digest.
         context_file: The verifier's shared session context.
-        review: Optional JSON map of diagnoses for saved runs.
-        require_review: Require a diagnosis for every expected non-pass and mismatch.
         case_ids: Restrict reporting to these cases. Default is all.
 
     Returns:
         A report containing all selected cases, including any individual failures.
 
     Raises:
-        ValueError: Invalid manifest, labels, review or options.
+        ValueError: Invalid manifest, labels or options.
         OSError: Cannot read a shared input.
     """
     suite = ControlManifest.model_validate(
@@ -352,30 +275,15 @@ def validate_controls(
         if not parsed or errors:
             raise ValueError("; ".join(errors))
         criteria = {c.id: c for c in parsed.criteria}
-    reviews = TypeAdapter(dict[str, CaseReview]).validate_python(
-        json.loads(review.read_bytes(), object_pairs_hook=_unique) if review else {}
-    )
-    if reviews.keys() - known:
-        raise ValueError("Review contains unknown cases")
     results = []
     for case in suite.cases:
         if case.id not in selected:
             continue
         labels = _expand_labels(case, criteria)
-        if case.id in reviews and reviews[case.id].criteria.keys() - labels.keys():
-            raise ValueError(f"{case.id}: review includes unlabeled criteria")
         path = runs_dir / case.id / "reward-details.json"
         try:
             results.append(
-                _check_report(
-                    case,
-                    labels,
-                    path,
-                    suite.seed,
-                    rubric,
-                    context,
-                    reviews.get(case.id),
-                )
+                _check_report(case, labels, path, suite.seed, rubric, context)
             )
         except (OSError, ValueError, TypeError) as exc:
             results.append(
@@ -383,6 +291,4 @@ def validate_controls(
                     case_id=case.id, kind=case.kind, details=str(path), error=str(exc)
                 )
             )
-    return ValidationReport(
-        task=suite.task, cases=results, require_review=require_review
-    )
+    return ValidationReport(task=suite.task, cases=results)

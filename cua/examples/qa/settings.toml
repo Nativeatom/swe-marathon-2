@@ -1,6 +1,0 @@
-[cua]
-description = "The settings page starts with a red indicator."
-
-[[criterion]]
-id = "save"
-description = "Click Save. The indicator turns green and stays green after reloading the page."

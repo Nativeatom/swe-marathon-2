@@ -1,19 +1,14 @@
-"""Private controls, independent review and Chromium smoke tests for cua-verify validate."""
+"""Compare known labels against saved CUA reports."""
 
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 from cua_verifier import load_rubric, validate_controls
 from cua_verifier.cli import main
-from PIL import Image
-
-DEMO = Path(__file__).resolve().parents[1] / "examples" / "qa"
 
 
 def write_json(path: Path, data: object) -> Path:
@@ -90,118 +85,51 @@ def details(tmp_path: Path, rubric: Path) -> Path:
     )
 
 
-@pytest.mark.parametrize(
-    ("diagnosis", "code"),
-    [
-        ("confirmed", 0),
-        ("unrelated", 1),
-        ("unreached", 2),
-        ("inactive", 2),
-        ("unclear", 2),
-    ],
-)
-def test_review(
+def test_matching_labels(
     manifest: Path,
     rubric: Path,
     details: Path,
     tmp_path: Path,
-    diagnosis: str,
-    code: int,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Strict review checks a matching non-pass against the exact report and labels."""
-    before = validate_controls(manifest, tmp_path, rubric=rubric)
-    assert before.counts == {"match": 2}
-    assert [row.needs_review for row in before.cases[0].comparisons] == [False, True]
-    assert before.exit_code == 0
-    assert (
-        validate_controls(
-            manifest, tmp_path, rubric=rubric, require_review=True
-        ).exit_code
-        == 2
-    )
-    review = write_json(
-        tmp_path / "review.json",
-        {
-            "lost": {
-                "review_key": before.cases[0].review_key,
-                "criteria": {
-                    "save": {
-                        "outcome": diagnosis,
-                        "evidence": "Checked after.png on reopen.",
-                    }
-                },
-            }
-        },
-    )
-    after = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert after.exit_code == code
-    row = after.cases[0].comparisons[1]
-    assert row.outcome == "match" and row.mistake is None
-    assert row.review and row.review.outcome == diagnosis
-    assert row.actual and row.actual.shots_judged == ["after.png"]
-    assert row.actual.status == "partial"
-    data = json.loads(details.read_text())
-    data["verdicts"][1]["reason"] = "Different run"
-    write_json(details, data)
-    stale = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert stale.exit_code == 2 and "Stale" in str(stale.cases[0].error)
+    """Check wildcard expansion, a partial match and the saved CLI report."""
+    output = tmp_path / "check.json"
+    args = [
+        "validate",
+        "--manifest",
+        str(manifest),
+        "--runs-dir",
+        str(tmp_path),
+        "--rubric",
+        str(rubric),
+        "--out",
+        str(output),
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == json.loads(output.read_text())
+    assert report["counts"] == {"match": 2} and report["passed"]
+    opened, saved = report["cases"][0]["comparisons"]
+    assert opened["expected"] == "pass"
+    assert saved["expected"] == saved["actual"]["status"] == "partial"
+    assert saved["actual"]["shots_judged"] == ["after.png"]
 
 
-@pytest.mark.parametrize(
-    ("cid", "status", "outcome"),
-    [
-        ("open", "fail", "false_failure"),
-        ("save", "pass", "false_pass"),
-        ("save", "fail", "grade_disagreement"),
-    ],
-)
-def test_reviewed_discrepancies(
-    manifest: Path,
-    rubric: Path,
-    details: Path,
-    tmp_path: Path,
-    cid: str,
-    status: str,
-    outcome: str,
+def test_incomplete_batch(
+    manifest: Path, rubric: Path, details: Path, tmp_path: Path
 ) -> None:
-    """Only a reviewed mismatch can count as a false pass, false failure or grading error."""
-    data = json.loads(details.read_text())
-    verdict = next(v for v in data["verdicts"] if v["criterion_id"] == cid)
-    verdict.update(
-        status=status, failure_source="none" if status == "pass" else "app_defect"
+    """A missing case takes precedence over a mismatch without hiding it."""
+    suite = json.loads(manifest.read_text())
+    suite["cases"][0]["expected"] = {"save": "fail"}
+    suite["cases"].append(
+        {"id": "missing", "kind": "reference", "expected": {"*": "pass"}}
     )
-    write_json(details, data)
-    before = validate_controls(manifest, tmp_path, rubric=rubric)
-    assert before.counts["mismatch"] == 1 and before.exit_code == 1
-    assert all(row.mistake is None for row in before.cases[0].comparisons)
-    mismatch = next(
-        row for row in before.cases[0].comparisons if row.criterion_id == cid
-    )
-    assert mismatch.needs_review and mismatch.exit_code(require_review=True) == 2
-    assessment = {
-        "review_key": before.cases[0].review_key,
-        "criteria": {
-            "save": {
-                "outcome": "confirmed",
-                "evidence": "Only the in-session edit survives.",
-            },
-            "open": {"outcome": "confirmed", "evidence": "The initial project opens."},
-        },
-    }
-    review = write_json(tmp_path / "review.json", {"lost": assessment})
-    after = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert after.counts == {"match": 1, "mismatch": 1}
-    reviewed = next(
-        row for row in after.cases[0].comparisons if row.criterion_id == cid
-    )
-    assert not reviewed.needs_review and reviewed.mistake == outcome
-    assert after.exit_code == 1
-    assessment["criteria"][cid]["outcome"] = "unreached"
-    write_json(review, {"lost": assessment})
-    blocked = validate_controls(manifest, tmp_path, rubric=rubric, review=review)
-    assert blocked.counts == after.counts
-    assert all(row.mistake is None for row in blocked.cases[0].comparisons)
-    assert blocked.exit_code == 2
+    write_json(manifest, suite)
+    report = validate_controls(manifest, tmp_path, rubric=rubric)
+    assert report.counts == {"mismatch": 1}
+    assert report.exit_code == 2 and report.cases[1].error
+    selected = validate_controls(manifest, tmp_path, rubric=rubric, case_ids=["lost"])
+    assert selected.exit_code == 1 and selected.counts == report.counts
 
 
 @pytest.mark.parametrize(
@@ -339,53 +267,3 @@ def test_cli_rejects_bad_inputs(manifest: Path, rubric: Path, tmp_path: Path) ->
     )
     assert main(args) == 2
     assert not runs.exists()
-
-
-def test_chromium_controls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Check that only the reload reveals the lost setting and validate both builds."""
-    runs = tmp_path / "runs"
-    subprocess.run(
-        [sys.executable, str(DEMO / "demo.py"), str(runs)], check=True, timeout=90
-    )
-    args = [
-        "validate",
-        "--manifest",
-        str(DEMO / "controls.json"),
-        "--rubric",
-        str(DEMO / "settings.toml"),
-        "--runs-dir",
-        str(runs),
-    ]
-    output = runs / "report.json"
-    assert main([*args, "--out", str(output)]) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report == json.loads(output.read_text())
-    assert report["counts"] == {"match": 2}, report["cases"]
-    assert main([*args, "--require-review"]) == 2
-    strict = json.loads(capsys.readouterr().out)
-    assert strict["require_review"] and strict["cases"] == report["cases"]
-    mutant = report["cases"][1]
-    assert mutant["comparisons"][0]["actual"]["status"] == "fail"
-    green, red = (0, 128, 0), (255, 0, 0)
-    for case, after_reload in (("working", green), ("forgetful", red)):
-        shots = runs / case / "cua_traces/settings/run_1/shots"
-        for action, color in (("clicked", green), ("reloaded", after_reload)):
-            with Image.open(shots / f"save-{action}.png") as image:
-                assert image.convert("RGB").getpixel((150, 50)) == color
-    review = write_json(
-        tmp_path / "review.json",
-        {
-            "forgetful": {
-                "review_key": mutant["review_key"],
-                "criteria": {
-                    "save": {
-                        "outcome": "confirmed",
-                        "evidence": "Green after Save, red after reload.",
-                    }
-                },
-            }
-        },
-    )
-    assert main([*args, "--require-review", "--review", str(review)]) == 0
-    checked = json.loads(capsys.readouterr().out)
-    assert checked["counts"] == {"match": 2}

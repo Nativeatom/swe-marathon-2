@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "task": "save-setting",
-  "cases": [
-    {"id": "working", "kind": "reference", "expected": {"*": "pass"}},
-    {"id": "forgetful", "kind": "mutant", "description": "Save changes the indicator but loses the setting on reload.", "expected": {"save": "fail"}}
-  ]
-}
