@@ -148,8 +148,8 @@ uv run --project cua --frozen cua-verify lint tasks/static/app_clone/gmsh-rebuil
 ```
 
 With `cua-verify` installed, run `cua-verify lint .` inside the task. Lint reads
-`tests/cua/sessions/*.toml` with `tests/cua/context.md`. A flat `tests/cua/*.toml`
-layout can omit the context. For other layouts, pass `--rubric PATH` and
+`tests/cua/sessions/*.toml` or `tests/cua/*.toml` and includes `tests/cua/context.md`
+when present. For other layouts, pass `--rubric PATH` and
 optionally `--context-file FILE` in place of the task directory.
 
 Lint uses the runtime parser and accepts well-formed placeholders. Supply

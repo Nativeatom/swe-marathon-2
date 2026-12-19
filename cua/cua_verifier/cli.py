@@ -25,17 +25,22 @@ from cua_verifier.target import AppTarget
 
 
 def _parse_params(raw: str | None) -> dict[str, Any]:
-    """Read a JSON object from the argument or its file, rejecting other JSON types."""
+    """Read inline or file JSON, preserving run and rejudge's support for key-value pairs."""
     if not raw:
         return {}
     if not raw.lstrip().startswith("{"):
         path = Path(raw)
-        if path.is_file():
+        try:
+            is_file = path.is_file()
+        except OSError:
+            # Inline JSON can exceed the filesystem's filename limit.
+            is_file = False
+        if is_file:
             raw = path.read_text(encoding="utf-8")
     params = json.loads(raw)
-    if not isinstance(params, dict):
-        raise TypeError("--params must contain a JSON object")
-    return params
+    if not isinstance(params, (dict, list)):
+        raise TypeError("--params must contain a JSON object or an array of pairs")
+    return dict(params)
 
 
 def _read_context(path: str | None) -> str:

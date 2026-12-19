@@ -21,9 +21,11 @@ where interaction or appearance matters.
 
 ## Trace the credit
 
-[Lint central rubrics](../../../../cua/README.md#lint-a-rubric) with their
-shared context. For a task-specific grader, use its own checks. Read the
-runner, generated inputs and deterministic assertions alongside the sessions.
+[Lint central rubrics](../../../../cua/README.md#lint-a-rubric) with the same
+inputs as the runner. If it specifies a context file, confirm that file
+exists. Pass `--params FILE` for static values so lint catches missing keys.
+For a task-specific grader, use its own checks. Read the runner, generated
+inputs and deterministic assertions alongside the sessions.
 
 Account for every required GUI outcome, session and criterion. Compare the
 paths you found with the checks that actually run, including scripted tests.
@@ -47,6 +49,10 @@ when the entire rubric passes. Group equivalent checks by ID.
   retries in isolation. For a change of state, show the starting value,
   action and settled result on the same object. An early screenshot may
   reject a working implementation.
+  Check what reaches the Judge. By default it sees selected screenshots
+  and the action timeline. Bash output requires a matching `--judge-bash-output`
+  rule. The Explorer report requires `--include-explorer-report`. For an
+  export, can the Judge verify the contents of the file from that evidence?
 
 Check whether collecting evidence changes the next action. Copying editor
 text between Cut and Paste replaces the clipboard. Opening an inspector can

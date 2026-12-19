@@ -2219,16 +2219,28 @@ def test_lint_malformed_placeholder(
     assert len(errors) == 1 and "bad.toml: malformed placeholder" in errors[0]
 
 
+def test_legacy_param_pairs(tmp_path: Path) -> None:
+    """Keep inline and file-based pairs usable by run, rejudge and lint."""
+    values = {"width": 12, "note": "x" * 350}
+    pairs = json.dumps(list(values.items()))
+    path = tmp_path / "params.json"
+    path.write_text(pairs)
+    assert _parse_params(pairs) == _parse_params(str(path)) == values
+    rubric = tmp_path / "width.toml"
+    rubric.write_text('[[criterion]]\ndescription = "Check {P:width}"\n')
+    assert cli_main(["lint", "--rubric", str(rubric), "--params", str(path)]) == 0
+
+
 def test_lint_invalid_params(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Return a JSON diagnostic when a parameter file contains a non-object."""
+    """Return a JSON diagnostic when a parameter file contains null."""
     params = tmp_path / "params.json"
     params.write_text("null")
     args = ["lint", "--rubric", str(tmp_path), "--params", str(params), "--json"]
     assert cli_main(args) == 1
     assert json.loads(capsys.readouterr().out)["errors"] == [
-        "--params must contain a JSON object"
+        "--params must contain a JSON object or an array of pairs"
     ]
 
 
@@ -2273,10 +2285,13 @@ def test_lint_session_directory(
     assert "'save' in first.toml and second.toml" in capsys.readouterr().err
 
 
-def test_lint_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("nested", [True, False])
+def test_lint_task(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], nested: bool
+) -> None:
     """The task shortcut must check the same sessions, context and generated values."""
     gui = tmp_path / "tests/cua"
-    sessions = gui / "sessions"
+    sessions = gui / "sessions" if nested else gui
     sessions.mkdir(parents=True)
     context = gui / "context.md"
     context.write_text("Open {P:file}")
@@ -2290,7 +2305,9 @@ def test_lint_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli_main([*args, "--params", "{}"]) == 1
     assert "{P:file}" in capsys.readouterr().out
     context.unlink()
-    assert cli_main(args) == 1
+    assert cli_main(args) == 0
+    assert capsys.readouterr().out == result
+    assert cli_main([*explicit, "--json"]) == 1
     assert "context.md" in capsys.readouterr().out
 
 

@@ -283,7 +283,7 @@ def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
     """Lint the standard task or step layout for both the CLI and PR checks.
 
     Args:
-        task: Directory containing tests/cua. Nested sessions use context.md.
+        task: Directory containing tests/cua. Both layouts accept an optional context.md.
         params: Optional generated placeholder values, as in lint_rubric.
 
     Returns:
@@ -296,14 +296,12 @@ def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
     gui = task / "tests/cua"
     sessions = gui / "sessions"
     context = gui / "context.md"
-    if sessions.is_dir():
-        if any(gui.glob("*.toml")):
-            raise ValueError(f"Found rubric files in both {gui} and {sessions}")
-        return lint_rubric(
-            sessions, context=context.read_text(encoding="utf-8"), params=params
-        )
+    if not sessions.is_dir():
+        sessions = gui
+    elif any(gui.glob("*.toml")):
+        raise ValueError(f"Found rubric files in both {gui} and {sessions}")
     shared = context.read_text(encoding="utf-8") if context.exists() else ""
-    return lint_rubric(gui, context=shared, params=params)
+    return lint_rubric(sessions, context=shared, params=params)
 
 
 class StepRecord(BaseModel):
