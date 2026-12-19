@@ -138,7 +138,7 @@ output can only come from the tool you name and not from an `echo` appended to i
 
 ## Lint a rubric
 
-Ask Codex to use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md)
+Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md) in your coding session
 to review a workflow or investigate a trial. For a whole task, start with
 [local QA](../resources/skills/local-qa/SKILL.md). Its first reviewer includes
 CUA checks. Neither review requires a separate model key.
