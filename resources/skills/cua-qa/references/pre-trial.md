@@ -1,56 +1,61 @@
 # Before a trial
 
-## Start from the task
+## Establish what the user can do
 
-Read the brief and solver-visible contracts before the rubric. For a task
-that requires matching an existing app, try important operations in the
-reference. When author access permits, follow menus and handlers in the
-reference source to find paths you missed.
-If you cannot run it, identify what you inferred and what needs a live check.
-Only require behavior the brief or its linked contracts establish.
+Read the brief and solver-visible contracts first. For reference parity,
+try the important operations in the reference app. Use its menus, examples
+and available source to find paths you missed. Say what you inferred if the
+app cannot run. Private implementation choices cannot add requirements.
 
-For a draft, propose an input, action and observable effect for each important
-operation. Use code to check parseable outputs and computer use to test
-required interactions or appearance. A design review can stop here.
+For a draft, propose an input, action and observable result for each important
+workflow. Check parseable outputs with code. Use CUA where interaction or
+appearance matters. A design review can stop here.
 
-## Trace credit in both directions
+## Trace the credit
 
-For the central verifier, [lint the full rubric](../../../../cua/README.md#lint-a-rubric)
-with its shared context. For a task-specific grader, use its own checks.
-Read the runner, input generators and deterministic tests alongside the sessions.
-Check that shared instructions, tool permissions and time limits let the
-Explorer perform each step, including on a retry with fewer criteria.
+[Lint central rubrics](../../../../cua/README.md#lint-a-rubric) with their
+shared context. For a task-specific grader, use its own checks. Read the
+runner, generated inputs and deterministic assertions alongside the sessions.
 
-- **Requirements (T1).** For each criterion, find the public rule behind it.
-  Could a valid alternative lose credit? Identify what separates adjacent
-  levels, including how the Judge handles missing evidence.
-- **Coverage (T2).** For each required workflow, follow the generated input
-  through the action to an assertion about its effect. An API call can
-  verify the data while leaving the required form untested. Check whether
-  another assertion already covers the same effect before reporting a gap.
-- **Grading decisions (T3).** Find a plausible bug that gets the easy part
-  right. Which observation would distinguish it from a working build?
-  Check the actual inputs, resets and evidence the Judge receives. Compare
-  capture timing with the time the brief allows for a redraw. A success
-  message cannot prove that an edit survived a required reload.
+For a full review, account for every session and criterion. For a focused
+request, stay within scope. Track IDs as you go. Group checks with the same
+logic and flag any you could not inspect.
 
-Trace the affected credit through prerequisites, retries, skips and weights.
-In local QA, pass scoring issues to Audit B for its T7 review.
+- **Alignment (T1).** Trace each requirement imposed by the grader back
+  to the public contract. Try a valid alternative the check might reject.
+  Would the user see the same effect by a different route? For each grade
+  boundary, identify an observation that distinguishes the adjacent levels.
+- **Coverage (T2).** Trace each required interaction to an assertion about
+  its effect. Check required combinations of objects and actions, persistence
+  and errors. An API test can verify saved data while leaving the required
+  form untested. For visual requirements, inspect the rendered element where
+  the user sees it. Check for other assertions before reporting a gap.
+- **Decisions (T3).** For each criterion, name a plausible incorrect result
+  and the evidence that would expose it. Can the Explorer obtain that evidence
+  under the shared instructions, tool permissions and time budget? Check
+  retries in isolation. For a change of state, show the starting value,
+  action and settled result on the same object. An early screenshot may
+  reject a working implementation.
 
-## Challenge the most consequential assumption
+Follow a partially working example through skips, retries, weights and the
+final reward. Does one failure erase independent work? Does one shallow
+success earn credit twice? Flag scoring issues for Audit B's T7 review.
+
+## Test the assumption that puts the most credit at risk
 
 Use a real submission or change one behavior in a private copy. Establish
-the expected result independently of the grade. Check whether the defect
-actually affects the chosen input. A broken size control is invisible when
-the requested size already equals the default.
+the expected result independently. Keep labels out of the grading inputs.
 
-Keep private labels and revealing variant names out of graded inputs.
-When feasible, run the working and changed builds from fresh state with
-the same input and seed. Verify the changed behavior directly, then run
-the real check. A crash before the target action cannot show that the
-check detects the intended bug. Repeat if ordinary variation could explain
-the difference. If both builds look identical, change the input before
-blaming the Judge.
+1. Pick a working case and a plausible defect that still reaches the action.
+   Check existing mutations for unrelated changes. A crash before Save tells
+   you nothing about whether the check detects a lost edit.
+2. Verify that the input exposes the defect. If inputs vary, try a contrasting
+   seed or boundary, especially where the requested value might already be
+   the default. A mutation that leaves the expected result unchanged tells
+   you nothing about the grader.
+3. When feasible, run both builds from fresh state on the same input and
+   seed. Observe the effect directly, then run the actual check. Check that
+   a fresh attempt cannot pass on an earlier attempt's file or cached state.
 
-For quick offline QA, one focused probe is enough. Report which important
-paths remain untested. Keep a small reproduction with any confirmed fix.
+One discriminating probe is enough for quick offline QA. Keep a small
+reproduction with a confirmed fix.

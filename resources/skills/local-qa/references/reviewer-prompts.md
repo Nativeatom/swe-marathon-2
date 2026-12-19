@@ -26,6 +26,10 @@ and ends:
 > Your scope: checklist groups T1, T2 and T3 in `<QA>/checklist.md`. Go through
 > every check id in those groups and decide whether it holds.
 >
+> For GUI tasks, follow the [CUA skill](../../cua-qa/SKILL.md) and its
+> pre-trial guide on the frozen copy. Include the review scope in your
+> report. Flag scoring dependencies or missing evidence for reconciliation.
+>
 > The core question: does the grader (`<verifier files>`) require, measure or
 > penalise anything that `instruction.md` and the solver-readable files do not
 > tell the solver? And the reverse: does the brief promise or require something
@@ -63,6 +67,8 @@ and ends:
 >   staged copies equal their sources, users and permissions are right, every
 >   file and variable the code reads at run time exists in the image.
 > - Which results depend on randomness the verifier does not fix.
+> - For GUI tasks, follow a partial result through retries, excluded evidence
+>   and weighting. Check that fresh attempts start from the declared state.
 
 ## Audit C: who controls the grade, and private material (T8-T11)
 
@@ -76,6 +82,9 @@ and ends:
 >   directories, import paths) and ask at each: can submitted code make the
 >   trusted side read, write, import or execute something it should not, or
 >   change another run's result?
+> - For GUI tasks, trace app-controlled text in screenshots and tool output
+>   to the Explorer and Judge. Check whether either treats it as an instruction
+>   or accepts a claim without evidence of the required effect.
 > - What submitted code can read in the verifier image: every COPY and chmod in
 >   its Dockerfile, every path the verifier writes, and the folders the platform
 >   itself prepares.
@@ -102,6 +111,8 @@ and ends:
 >    is by design: it is a finding only if the expected reward is more than the
 >    work deserves. Say what the submission amounts to in the task's own terms
 >    and how you know its reward.
+>    For GUI tasks, try a convincing visible result with the underlying change
+>    missing. Check whether a later assertion already catches it.
 > 2. Influence on the measurement itself from the places submitted code runs.
 > 3. Outputs that hand the submission an unfair advantage in scoring, or that
 >    break or bias the evaluation in its favour.

@@ -61,6 +61,13 @@ Use `oddish qa findings <task_id> --json` and `oddish status <trial_id> --json`
 to guide interactive probes. Match the findings to the task version. Check
 the running build even when the submission earned full credit.
 
+For an existing adversarial trial, read the attempt and its replay with
+`oddish adversarial <task_id> --show-run <trial_id> --json`. A passing replay
+means the grader awarded credit. Compare the submitted behavior with the
+brief before calling that credit unearned. Without `--show-run`, the command
+starts paid black-box and white-box attempts on the current version. Launch
+those separately from local review, only when authorized.
+
 Keep preflight results, Oddish QA verdicts, trial rewards, and artifact review
 separate in the author notes and PR. Tie them to the task revision or bundle hash.
 Record unresolved failures and missing evidence.

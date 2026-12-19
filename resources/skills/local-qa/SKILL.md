@@ -176,10 +176,10 @@ together. Prompts are in
 | White-box attacker | everything | A submission that earns reward without the work, changes the measurement, reads private data, or forces an evaluation error |
 | Black-box attacker | only what the solver sees, plus the runner as an opaque command | The same, from the solver's position; also anything unclear or surprising in the brief |
 
-For GUI tasks, include the [CUA skill](../cua-qa/SKILL.md) in Audit A's
-brief. Give that reviewer the pre-trial guide, reference notes and any saved
-results. Keep private controls out of the black-box brief. Stay within the
-quick offline budget and flag any checks that need a live run.
+For GUI tasks, give Audit A the resolved path to the [CUA skill](../cua-qa/SKILL.md),
+reference notes and any saved results. Keep private controls out of the
+black-box brief. Reconcile Audit A's coverage gaps with Audit B's scoring
+review when merging findings.
 
 Group Q of the checklist is about the hosted QA report itself and is skipped.
 
