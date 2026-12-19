@@ -24,8 +24,10 @@ For a full review, account for every session and criterion. For a focused
 request, stay within scope. Track IDs as you go. Group checks with the same
 logic and flag any you could not inspect.
 
-- **Alignment (T1).** Trace each requirement imposed by the grader back
-  to the public contract. Try a valid alternative the check might reject.
+- **Alignment (T1).** Trace each graded behavior to the brief or a source
+  it authorizes. For reference parity, what could the solver do in the
+  supplied app to discover the expected result? Flag requirements visible
+  only in private material. Try a valid alternative the check might reject.
   Would the user see the same effect by a different route? For each grade
   boundary, identify an observation that distinguishes the adjacent levels.
 - **Coverage (T2).** Trace each required interaction to an assertion about
