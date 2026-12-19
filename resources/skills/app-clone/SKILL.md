@@ -1,0 +1,79 @@
+---
+name: app-clone
+description: Build or extend the evaluation suite for a task that asks a solver to reconstruct an application. Use for reference exploration, harvesting tests and improving coverage across CLI, API and GUI workflows.
+---
+
+# Build a clone evaluation suite
+
+Read the current step's instruction and [task design](../declarative-task-design/SKILL.md).
+Identify the target version, public interfaces, sources of truth and exclusions.
+Keep private source and cases on the author side. A reference can resolve
+behavior within scope. It cannot impose an internal design.
+
+For a new suite, start with a representative workflow per major feature and
+adapt upstream tests that exercise public behavior. For an existing suite,
+read the development log and reproduce the relevant baseline. Resume at the
+gap the author asked about. Keep probes in the task's ignored `experiment/`.
+
+## Learn how people use the app
+
+- Identify the build and run it from clean state. Finish work that spans
+  features. Reopen a project, use an export downstream or pipe one command's
+  output into the next. Try a failed operation and recover.
+- Where available, follow public entry points into the reference source.
+  Look for alternate modes, defaults, fallbacks and state that survives the
+  operation. On large apps, split exploration by subsystem among available
+  reviewers. Ask each for a runnable example, its observable effect and
+  evidence of a check or gap. Exercise the workflows that cross those boundaries.
+- Look for upstream regression tests, compatible public suites, example
+  projects, tutorials and bug reports. Check versions and reproduce promising
+  examples. Record provenance and check reuse terms before importing fixtures.
+  Derive private variations that change the expected result.
+
+If the app cannot run, use any versioned captures to exercise the comparator.
+Label simulations and alternate builds. Confirm new cases on the task build
+before claiming coverage there. Where a specification governs, derive
+expectations from it and flag unresolved discrepancies.
+
+## Find what the suite misses
+
+Trace important workflows from input to earned credit. Check what the packaged
+grader selects, skips, normalizes and compares. Follow generated files back
+to their maintained source. Check other test families before claiming a gap.
+
+- Can a meaningful difference disappear? Swapping two elements' node lists
+  in a mesh preserves counts and sums. Compare connectivity by element ID.
+- Can observation change the next action? Reading an editor with Select All
+  and Copy between Cut and Paste overwrites the clipboard under test.
+
+Measure the suite on the **reference** where practical. Break down line coverage
+by subsystem and interface. Use missed branches and functions to select the
+next experiment. Keep build, source scope and exclusions fixed. Start with
+clean counters and check that the process wrote its profile. If instrumentation
+is unavailable, track which scenarios have an assertion about their effect.
+State which subset ran and keep missing measurements separate from zero.
+
+## Close a gap and repeat
+
+1. Pick a consequential omission. Reduce a real example. Vary one assumption
+   such as the object selected, a boundary value or an existing file. Confirm
+   that the fault you want to catch changes the observable result.
+2. Add a case in the suite's format or strengthen an existing assertion.
+   Compare parseable outputs directly. Drive the GUI for required interactions
+   and check the resulting state. Use the `cua-qa` skill when available for
+   computer-use checks.
+3. Repeat the reference from fresh state. Test a plausible defect that still
+   reaches the action and a valid alternative. Run the actual check on both.
+   Investigate flaky results and false failures. Verify that independent
+   working features keep their credit.
+4. Rerun the affected suite. Compare the faults caught, coverage and cost
+   with the baseline. Check that sampling or weighting still gives each
+   feature its intended share. A new case can catch a wrong result on a line
+   already covered. Drop cases that just duplicate existing evidence.
+
+Continue while important gaps can be closed within scope. Stop when further
+cases repeat existing evidence or a specific constraint prevents progress.
+Record the baseline, changes, reproducer, remaining gaps and next useful
+experiment in the task README's development log. Distinguish local probes
+from shipped tests and full verifier runs. Use [local QA](../local-qa/SKILL.md)
+for independent review before upload.

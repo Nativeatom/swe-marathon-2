@@ -307,6 +307,8 @@ boundary acceptable. Keep the assessment author-only.
 - Use [declarative-task-design](skills/declarative-task-design/SKILL.md) when
   initially designing a task, assessing its design dimensions, or changing its
   acceptance criteria, rubrics, or verifiers.
+- Use [app-clone](skills/app-clone/SKILL.md) to build or expand the evaluation
+  suite for an application rebuild, including reference exploration and coverage.
 - Use [task-rating](skills/task-rating/SKILL.md) immediately after a completed
   Harbor review to assess its findings and record task-quality metadata.
 - Use [funtional-programmer](skills/funtional-programmer/SKILL.md) when creating or
