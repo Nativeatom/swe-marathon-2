@@ -55,9 +55,13 @@ an untested required path where one exists.
 
 Record what each app did. If both reject an input, consult the brief before
 blaming the clone. Run the actual check when possible. Otherwise leave its
-response unverified. Explain whether the problem decided the original reward
-or affects only a new case. Cite the earlier finding ID and version when
-confirming, narrowing or challenging it. Preserve the original grade.
+response unverified. Preserve the original grade.
+
+In **Findings**, revisit each relevant pre-trial finding for this version.
+Use its existing ID when available. Did the trial use the weakness? Did
+that use decide the reward? Cite the step or verdict for each answer and
+mark unsupported conclusions as unknown. List new findings separately.
+Connect a replay finding to the original grade only with trial evidence.
 
 ## After a verifier change
 

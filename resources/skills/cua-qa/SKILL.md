@@ -22,21 +22,24 @@ Live grading and Judge calibration are separate. Follow the
 [calibration and tracing requirements](../../requirement.md#llm-judges)
 before an Oddish run.
 
-## Report what the evidence supports
+## Report the review
 
-Summarize scope in one or two lines. Count sessions and criteria inspected
-within scope, then builds or controls exercised out of those available.
-Name the important workflows left open. For example, “Reviewed 7/7 checks
-in Files. Replayed Reload on the reference only. A submission replay is
-still needed.” These counts measure review progress, not app coverage.
+Answer focused questions directly. For a full review, use these Markdown
+headings. During [local QA](../local-qa/SKILL.md#7-record-and-report), fold
+the same information into its existing report.
 
-Answer a focused question directly. In a full review, add each cause once
-to the [local QA report](../local-qa/SKILL.md#7-record-and-report). Use the
-[existing checklist](../local-qa/references/checklist.md) when applicable.
-
-Cite the requirement, the check or missing assertion, file and line, and
-the input or trace that supports the finding. Explain the credit at stake,
-how to fix it and how to retest. Mark reproduced findings DEMONSTRATED and
-source-based conclusions REASONED. A synthetic example can demonstrate
-how a check behaves. Verify that the task can produce that case before
-claiming a trial was misgraded. Report missing evidence as a limitation.
+1. **Scope** — Name the stage, task version and workflows. Count sessions
+   and criteria reviewed and builds exercised out of those available.
+   These counts measure review progress, not app coverage.
+2. **Result** — Before a trial, summarize what held up and where the grader
+   could award or withhold credit incorrectly. After a trial, identify the
+   build, trial and graded attempt. Separate execution status, recorded
+   reward, CUA score and any hosted QA classification. Say whether the
+   evidence supports the grade. A missing reward is not zero.
+3. **Findings** — Use the [local finding format](../local-qa/references/shared-brief-template.md#how-to-report-your-final-message).
+   Report each cause once, most severe first. Cite the affected criteria,
+   input or trace, credit at stake, fix and retest. Distinguish DEMONSTRATED
+   from REASONED. A synthetic probe alone cannot establish a misgrade.
+4. **Gaps** — Name untested workflows, missing evidence and blocked replays.
+   State what would resolve each gap. Trace review alone leaves interactive
+   QA incomplete.

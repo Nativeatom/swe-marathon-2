@@ -74,5 +74,7 @@ the expected result independently. Keep labels out of the grading inputs.
    seed. Observe the effect directly, then run the actual check. Check that
    a fresh attempt cannot pass on an earlier attempt's file or cached state.
 
-One discriminating probe is enough for quick offline QA. Keep a small
-reproduction with a confirmed fix.
+One discriminating probe is enough for quick offline QA. In **Findings**,
+pair the expected behavior with what the check actually accepted or
+rejected. If the check never ran, describe the risk and the missing test.
+Keep a small reproduction with a confirmed fix.
