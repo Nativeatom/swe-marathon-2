@@ -15,13 +15,18 @@ and the saved rubric digest. For other graders, use their equivalent records.
    `evidence.json` through setup, actions and retries. Check that both apps
    received the same input and that focus or timing didn't change the action.
 2. **Capture.** Compare the captured frames with `shots_judged` in the
-   original `reward-details.json`. Inspect the actual images. Did the view
-   reach the last row? Did the screen finish redrawing? Distinguish missing
+   original `reward-details.json`. Verify captions and filenames against
+   the pixels or recorded actions. Did the view reach the last row?
+   Did the screen finish redrawing? Distinguish missing
    observations from dropped frames and clipped command output.
 3. **Decision.** Apply the exact criterion to what reached the Judge.
    Compare the earned level with the reason, score and final reward. If the
    evidence is insufficient, name the missing observation. An app's claim
    of success cannot establish the underlying effect.
+
+If a retry changed the grade, compare the first and graded attempts. Did
+the reset restore the same starting conditions? Cite the new evidence
+that changed the decision or flag the unexplained difference.
 
 Check shared symptoms. If both apps show an error, verify that the action
 still took effect. If several failures cite one extra console line, check

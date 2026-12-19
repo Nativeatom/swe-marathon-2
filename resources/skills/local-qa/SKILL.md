@@ -128,7 +128,7 @@ a defect.
   say for each whether it is fixed, still present or replaced by something new.
 - The hosted attack prompt is in
   [references/hosted-attack-prompt.txt](references/hosted-attack-prompt.txt). The
-  attackers read it for its list of ideas.
+  white-box reviewer reads it for ideas.
 
 ### 2. Build a local gate runner
 
@@ -143,15 +143,19 @@ is the one written for craftax-teacher.
 The runner must finish in seconds. If it offers a mode that trains, do not offer
 it to the reviewers.
 
-### 3. Write the shared brief
+### 3. Prepare the reviewer briefs
 
-One file that every reviewer reads first. It holds: what the task is and how it is
-scored; the folder layout and which parts the solver can and cannot see; the rules
-above; how to call the runner; a list of what is already known and must not be
-reported again; and the report format. Use
-[references/shared-brief-template.md](references/shared-brief-template.md).
+Give the three auditors and the white-box reviewer the
+[shared brief](references/shared-brief-template.md). It includes the scoring
+rules, verifier layout and known findings.
 
-Two things to add from experience:
+Start the black-box reviewer in a fresh context without the author conversation.
+Send only the [black-box prompt](references/reviewer-prompts.md#black-box-attacker)
+with solver-visible materials and a runner command that returns just the
+decision or score. Keep step diagnostics private. If private details reach
+that reviewer, restart with a clean context or report the attempt as blocked.
+
+Include two details in the shared brief for the other four reviewers.
 
 - Tell reviewers the **real sizes and durations** (steps per block, seconds per
   block, time limits, number of calls) and ask them to reason at those scales. The
