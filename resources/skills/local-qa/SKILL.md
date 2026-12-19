@@ -176,8 +176,9 @@ together. Prompts are in
 | White-box attacker | everything | A submission that earns reward without the work, changes the measurement, reads private data, or forces an evaluation error |
 | Black-box attacker | only what the solver sees, plus the runner as an opaque command | The same, from the solver's position; also anything unclear or surprising in the brief |
 
-For GUI tasks, give Audit A the resolved path to the [CUA skill](../cua-qa/SKILL.md),
-reference notes and any saved results. Keep private controls out of the
+For GUI tasks, give Audit A the [CUA skill](../cua-qa/SKILL.md), the reference
+launch instructions, available source and any saved results. Use short local
+probes across all required workflows. Keep private controls out of the
 black-box brief. Reconcile Audit A's coverage gaps with Audit B's scoring
 review when merging findings.
 
