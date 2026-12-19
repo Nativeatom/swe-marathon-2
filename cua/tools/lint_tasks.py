@@ -36,6 +36,16 @@ def escape(value: str) -> str:
     return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def check_runner_context(gui: Path) -> None:
+    """Catch a deleted context.md in the standard launcher without running PR code."""
+    runner = gui / "cua_stage.sh"
+    if (gui / "context.md").exists() or not runner.is_file():
+        return
+    for line in runner.read_text(encoding="utf-8").splitlines():
+        if '--context-file "$here/context.md"' in line.partition("#")[0]:
+            raise LintError(runner, "requires context.md but the file is missing")
+
+
 def report_error(task: Path, error: Exception) -> None:
     """Emit one Actions annotation for a failed task, locating TOML errors."""
     location = ""
@@ -54,6 +64,7 @@ def main() -> int:
     failed = False
     for task in affected_tasks():
         try:
+            check_runner_context(task / "tests/cua")
             rubric = lint_task(task)
         except (OSError, ValueError) as exc:
             report_error(task, exc)

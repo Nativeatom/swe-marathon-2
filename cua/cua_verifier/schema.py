@@ -31,19 +31,6 @@ _ALLOWED_CRITERION_KEYS = {
 }
 
 
-def _substitute_params(text: str, params: dict[str, Any]) -> str:
-    if not text or "{P:" not in text:
-        return text
-
-    def _replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in params:
-            raise ValueError(f"Rubric placeholder {match.group(0)} missing from params")
-        return str(params[key])
-
-    return _PARAM_RE.sub(_replace, text)
-
-
 def status_from_score(score: float) -> Literal["pass", "partial", "fail"]:
     if score >= 1.0 - 1e-9:
         return "pass"
@@ -139,21 +126,32 @@ class LintError(ValueError):
         super().__init__(prefix + message.removeprefix(prefix))
 
 
+def _render(text: str, params: dict[str, Any] | None, source: Path | None) -> str:
+    """Validate placeholders in one field. Only lint may defer substitution."""
+    if "{P:" not in text:
+        return text
+    for line in text.splitlines():
+        if "{P:" in _PARAM_RE.sub("", line):
+            raise LintError(source, f"malformed placeholder in {line.strip()!r}")
+
+    def replace(match: re.Match[str]) -> str:
+        """Expand one key or keep the token when lint has no generated values."""
+        if params is None:
+            return match[0]
+        key = match[1]
+        if key not in params:
+            raise LintError(
+                source, f"Rubric placeholder {match[0]} missing from params"
+            )
+        return str(params[key])
+
+    return _PARAM_RE.sub(replace, text)
+
+
 def _load_session_toml(
-    path: Path, params: dict[str, Any] | None, context: str = "", *, lint: bool = False
+    path: Path, params: dict[str, Any] | None, context: str
 ) -> SessionSpec:
-    """Parse one session. Lint checks tokens even when generated values are unavailable."""
-
-    def render(text: str, *, source: Path | None = path) -> str:
-        """Check placeholders only in fields that the runtime actually expands."""
-        if lint:
-            for line in text.splitlines():
-                if "{P:" in _PARAM_RE.sub("", line):
-                    raise LintError(
-                        source, f"malformed placeholder in {line.strip()!r}"
-                    )
-        return text if params is None else _substitute_params(text, params)
-
+    """Load one session, prepending the already rendered shared instructions."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     unknown_top = set(raw.keys()) - _ALLOWED_TOML_TOP_KEYS
     if unknown_top:
@@ -196,9 +194,9 @@ def _load_session_toml(
         criteria.append(
             Criterion(
                 id=cid,
-                description=render(raw_desc),
+                description=_render(raw_desc, params, path),
                 type=entry.get("type", "binary"),
-                levels=[render(str(lv)) for lv in raw_levels],
+                levels=[_render(str(lv), params, path) for lv in raw_levels],
                 weight=float(entry.get("weight", 1.0)),
                 negate=bool(entry.get("negate", False)),
             )
@@ -206,30 +204,14 @@ def _load_session_toml(
 
     default_turns = len(criteria) * 20 + 4
     max_turns = int(cua_cfg.get("max_turns", default_turns))
-    description = render(str(cua_cfg.get("description", "")))
-    if context.strip():
-        shared = render(context.strip(), source=None)
-        description = f"{shared}\n\n{description.strip()}".strip()
+    description = _render(str(cua_cfg.get("description", "")), params, path)
+    if context:
+        description = f"{context}\n\n{description.strip()}".strip()
     return SessionSpec(
         id=session_id,
         description=description,
         max_turns=max_turns,
         criteria=criteria,
-    )
-
-
-def load_rubric(
-    path: Path, params: dict[str, Any] | None = None, *, context: str = ""
-) -> Rubric:
-    """Load a TOML rubric from a single `.toml` file or a directory of `.toml` files.
-
-    `context` is shared text put before every session's `[cua] description` (how to start the
-    app, what is on screen, rules common to all sessions); `{P:name}` placeholders apply to it too.
-    """
-    return Rubric(
-        sessions=[
-            _load_session_toml(f, params or {}, context) for f in _rubric_files(path)
-        ]
     )
 
 
@@ -247,27 +229,35 @@ def _rubric_files(path: Path) -> list[Path]:
     return [path]
 
 
-def lint_rubric(
-    path: Path, *, context: str = "", params: dict[str, Any] | None = None
+def load_rubric(
+    path: Path,
+    params: dict[str, Any] | None = None,
+    *,
+    context: str = "",
+    allow_unresolved: bool = False,
 ) -> Rubric:
-    """Check a task's session files with the same parser used for grading.
+    """Validate and render a rubric for lint, run or rejudge.
 
     Args:
-        path: Session TOML file or directory.
+        path: One session TOML file or a directory of sessions.
+        params: Values for {P:name} placeholders. An explicit mapping must be complete.
         context: Shared instructions prepended to each session.
-        params: Runtime values. If omitted, preserve well-formed placeholders.
+        allow_unresolved: Let lint defer substitution if no values are available.
 
     Returns:
-        The checked rubric, including resolved parameters when supplied.
+        All sessions in filename order with globally unique criterion IDs.
 
     Raises:
         ValueError: A placeholder or rubric is invalid.
         OSError: A file cannot be read.
     """
+    if params is None and not allow_unresolved:
+        params = {}
+    shared = _render(context.strip(), params, source=None)
     sessions = []
     for file in _rubric_files(path):
         try:
-            sessions.append(_load_session_toml(file, params, context, lint=True))
+            sessions.append(_load_session_toml(file, params, shared))
         except LintError:
             raise
         except (ValueError, TypeError, OverflowError) as exc:
@@ -284,7 +274,7 @@ def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
 
     Args:
         task: Directory containing tests/cua. Both layouts accept an optional context.md.
-        params: Optional generated placeholder values, as in lint_rubric.
+        params: Optional placeholder values. Omit to check syntax only.
 
     Returns:
         All checked sessions, validated together for unique criterion IDs.
@@ -301,7 +291,7 @@ def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
     elif any(gui.glob("*.toml")):
         raise ValueError(f"Found rubric files in both {gui} and {sessions}")
     shared = context.read_text(encoding="utf-8") if context.exists() else ""
-    return lint_rubric(sessions, context=shared, params=params)
+    return load_rubric(sessions, params, context=shared, allow_unresolved=True)
 
 
 class StepRecord(BaseModel):

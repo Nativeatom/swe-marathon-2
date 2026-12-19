@@ -2219,29 +2219,57 @@ def test_lint_malformed_placeholder(
     assert len(errors) == 1 and "bad.toml: malformed placeholder" in errors[0]
 
 
-def test_legacy_param_pairs(tmp_path: Path) -> None:
-    """Keep inline and file-based pairs usable by run, rejudge and lint."""
-    values = {"width": 12, "note": "x" * 350}
-    pairs = json.dumps(list(values.items()))
+def test_lint_param_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Require every placeholder key once the caller supplies a parameter file."""
     path = tmp_path / "params.json"
-    path.write_text(pairs)
-    assert _parse_params(pairs) == _parse_params(str(path)) == values
     rubric = tmp_path / "width.toml"
     rubric.write_text('[[criterion]]\ndescription = "Check {P:width}"\n')
-    assert cli_main(["lint", "--rubric", str(rubric), "--params", str(path)]) == 0
-
-
-def test_lint_invalid_params(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Return a JSON diagnostic when a parameter file contains null."""
-    params = tmp_path / "params.json"
-    params.write_text("null")
-    args = ["lint", "--rubric", str(tmp_path), "--params", str(params), "--json"]
+    args = ["lint", "--rubric", str(rubric), "--params", str(path)]
     assert cli_main(args) == 1
-    assert json.loads(capsys.readouterr().out)["errors"] == [
-        "--params must contain a JSON object or an array of pairs"
-    ]
+    assert "params.json" in capsys.readouterr().err
+    path.write_text("{}")
+    assert cli_main(args) == 1
+    assert "{P:width}" in capsys.readouterr().err
+    path.write_text('{"width": 12}')
+    assert cli_main(args) == 0
+
+
+@pytest.mark.parametrize("raw", ["null", '[["width", 12]]'])
+def test_lint_invalid_params(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    """Report the same JSON diagnostic for non-object inline and file inputs."""
+    params = tmp_path / "params.json"
+    params.write_text(raw)
+    for value in (raw, str(params)):
+        args = ["lint", "--rubric", str(tmp_path), "--params", value, "--json"]
+        assert cli_main(args) == 1
+        assert json.loads(capsys.readouterr().out)["errors"] == [
+            "--params must contain a JSON object"
+        ]
+
+
+@pytest.mark.parametrize("command", ["run", "rejudge"])
+def test_cli_invalid_rubric_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Reject bad inputs before initializing the Explorer or Judge."""
+    session = tmp_path / "save.toml"
+    session.write_text('[[criterion]]\ndescription = "Save {P:name}"\n')
+    args = [command, "--rubric", str(session)]
+    if command == "run":
+        args += ["--out-dir", str(tmp_path / "out")]
+    else:
+        args += ["--run-dir", str(tmp_path), "--judge-model", "test"]
+    assert cli_main([*args, "--params", '[["name","draft"]]']) == 1
+    assert "JSON object" in capsys.readouterr().err
+    assert cli_main([*args, "--context-file", str(tmp_path / "missing.md")]) == 1
+    assert "missing.md" in capsys.readouterr().err
+    assert cli_main(args) == 1
+    assert "{P:name} missing from params" in capsys.readouterr().err
+    session.write_text('[[criterion]]\ndescription = "Save {P:bad-name}"\n')
+    assert cli_main(args) == 1
+    assert "save.toml: malformed placeholder" in capsys.readouterr().err
 
 
 def test_lint_generated_parameters(
@@ -2266,7 +2294,7 @@ def test_lint_generated_parameters(
     with pytest.raises(ValueError, match="name"):
         load_rubric(session)
     assert cli_main([*args, "--params", '{"name":"draft"}']) == 1
-    assert "{P:file}" in capsys.readouterr().err
+    assert "shared context: Rubric placeholder {P:file}" in capsys.readouterr().err
     assert cli_main([*args, "--params", '{"name":"draft","file":"a.txt"}']) == 0
     context.write_text("Open {P:}")
     assert cli_main(args) == 1

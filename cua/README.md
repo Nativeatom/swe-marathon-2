@@ -41,18 +41,24 @@ weight = 1.0
 
 ### Context shared by every session (`--context-file`)
 
-A rubric directory often needs the same preamble in each session: how to start the app, what is
-on screen, rules that hold for all criteria. Put it in one text file and pass
-`--context-file shared.md` (to `run` and to `rejudge`): it is placed before each session's
-`[cua] description`, so both the Explorer and the judge read it, and `{P:name}` placeholders are
-filled in it as well.
+Use `tests/cua/context.md` for instructions that apply to every session, such
+as how to start the app or which tools are allowed. Pass the same file to
+`run` and `rejudge` with `--context-file`. Both the Explorer and Judge see
+this text before the session description. Omit the file and flag when
+sessions are self-contained. A file named on the command line must exist.
+
+### Parameters (`--params`)
+
+Use a JSON object for values that vary by trial. For example,
+`--params '{"width":25}'` replaces `{P:width}` with `25` in shared context,
+session descriptions, criteria and levels. A file containing the same object
+works with `--params params.json`. Arrays of pairs are no longer accepted.
 
 ### Multi-level rubric criteria & modifiers
 
 - `type = "binary"` (default): `passed` → `1.0`, else `0.0`.
 - `type = "rubric"` with 2–10 ordered `levels = ["worst...", "...", "best..."]` → normalized `level / (len(levels) - 1)`.
 - `negate = true`: inverts normalized score (`1 - score`) for undesirable behaviors.
-- `{P:param_name}` placeholders: substituted at load time from `--params params.json`.
 
 ## Using in a task
 
@@ -149,12 +155,15 @@ uv run --project cua --frozen cua-verify lint tasks/static/app_clone/gmsh-rebuil
 
 With `cua-verify` installed, run `cua-verify lint .` inside the task. Lint reads
 `tests/cua/sessions/*.toml` or `tests/cua/*.toml` and includes `tests/cua/context.md`
-when present. For other layouts, pass `--rubric PATH` and
-optionally `--context-file FILE` in place of the task directory.
+when present. The PR check also catches a missing file when `cua_stage.sh`
+uses the standard `--context-file "$here/context.md"` argument. For custom
+launchers, lint with the runner's exact `--rubric` and `--context-file`
+arguments in place of the task directory.
 
-Lint uses the runtime parser and accepts well-formed placeholders. Supply
-`--params params.json` to check generated values or `--json` for machine-readable
-results. Exit 0 means the files passed and 1 means invalid input.
+All three commands reject malformed placeholders. Only lint can leave keys
+unresolved when `--params` is omitted. Pass `--params params.json` to check
+every key, or `--json` for machine-readable results. Lint exits 0 on success
+and 1 for invalid input.
 
 Lint never opens the app or assesses coverage. Use the [CUA QA skill](../resources/skills/cua-qa/SKILL.md)
 to review a workflow or investigate a trial. For a whole task, start with
