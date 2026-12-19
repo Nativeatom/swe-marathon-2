@@ -3,9 +3,12 @@
 ## Establish what the user can do
 
 Read the brief and solver-visible contracts first. For reference parity,
-try the important operations in the reference app. Use its menus, examples
-and available source to find paths you missed. Say what you inferred if the
-app cannot run. Private implementation choices cannot add requirements.
+complete a key workflow in the reference app before reading the grader.
+Follow the same item through to the result a user needs. Could every check
+pass while that workflow fails? For example, a watch page can show controls
+and the file can decode separately while the player points to the wrong file.
+Use menus, examples and available source to find paths you missed. Say what
+you inferred if the app cannot run. Private code cannot add requirements.
 
 For a draft, propose an input, action and observable result for each important
 workflow. Check parseable outputs with code. Use CUA where interaction or
@@ -36,6 +39,10 @@ logic and flag any you could not inspect.
   retries in isolation. For a change of state, show the starting value,
   action and settled result on the same object. An early screenshot may
   reject a working implementation.
+
+Check whether collecting evidence changes the next action. Copying editor
+text between Cut and Paste replaces the clipboard. Opening an inspector can
+move focus. If in doubt, repeat the sequence without the intermediate probe.
 
 Follow a partially working example through skips, retries, weights and the
 final reward. Does one failure erase independent work? Does one shallow
