@@ -2248,6 +2248,28 @@ def test_integer_weight_and_false_negation(tmp_path: Path) -> None:
     assert criterion.negate is False
 
 
+def test_params_file_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read existing paths even when their names resemble JSON values."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("123", "true", "null", "[draft].json"):
+        Path(name).write_text('{"width":15}')
+        assert _parse_params(name) == {"width": 15}
+    assert _parse_params("") == {}
+
+
+def test_empty_rendered_context(tmp_path: Path) -> None:
+    """Preserve the recorded session text when a context token expands to nothing."""
+    session = tmp_path / "save.toml"
+    session.write_text(
+        '[cua]\ndescription = "  Open app  "\n[[criterion]]\ndescription = "Save"\n'
+    )
+    rubric = load_rubric(session, {"setup": ""}, context="{P:setup}")
+    assert rubric.sessions[0].description == "Open app"
+    assert load_rubric(session).sessions[0].description == "  Open app  "
+
+
 def test_lint_param_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Require every placeholder key once the caller supplies a parameter file."""
     path = tmp_path / "params.json"

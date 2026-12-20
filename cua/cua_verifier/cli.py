@@ -26,12 +26,18 @@ from cua_verifier.target import AppTarget
 
 def _parse_params(raw: str) -> dict[str, Any]:
     """Read --params as an inline JSON object or a UTF-8 file containing one."""
-    try:
-        params = json.loads(raw)
-    except json.JSONDecodeError:
-        if raw.lstrip().startswith(("{", "[")):
-            raise
-        params = json.loads(Path(raw).read_text(encoding="utf-8"))
+    if not raw:
+        return {}
+    if raw.lstrip().startswith("{"):
+        return json.loads(raw)
+    path = Path(raw)
+    if path.is_file():
+        params = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        try:
+            params = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"No parameter file found at {path}") from exc
     if not isinstance(params, dict):
         raise TypeError("--params must contain a JSON object")
     return params
@@ -392,7 +398,6 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (run_p, rej_p, lint_p):
         command.add_argument(
             "--context-file",
-            type=Path,
             help="File of shared instructions prepended to every session",
         )
         command.add_argument(
@@ -428,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
             rubric = lint_task(args.task, params=params)
         else:
             context = (
-                args.context_file.read_text(encoding="utf-8")
+                Path(args.context_file).read_text(encoding="utf-8")
                 if args.context_file
                 else ""
             )

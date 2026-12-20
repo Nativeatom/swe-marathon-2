@@ -149,7 +149,7 @@ def _render(text: str, params: dict[str, Any] | None, source: Path | None) -> st
 
 
 def _load_session_toml(
-    path: Path, params: dict[str, Any] | None, context: str
+    path: Path, params: dict[str, Any] | None, context: str | None
 ) -> SessionSpec:
     """Load one session, prepending the already rendered shared instructions."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -205,7 +205,7 @@ def _load_session_toml(
     default_turns = len(criteria) * 20 + 4
     max_turns = int(cua_cfg.get("max_turns", default_turns))
     description = _render(str(cua_cfg.get("description", "")), params, path)
-    if context:
+    if context is not None:
         description = f"{context}\n\n{description.strip()}".strip()
     return SessionSpec(
         id=session_id,
@@ -253,7 +253,9 @@ def load_rubric(
     """
     if params is None and not allow_unresolved:
         params = {}
-    shared = _render(context.strip(), params, source=None)
+    # A supplied context still normalizes session whitespace if it renders empty.
+    context = context.strip()
+    shared = _render(context, params, source=None) if context else None
     sessions = []
     for file in _rubric_files(path):
         try:
