@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerTube Local</title>
+  <link rel="stylesheet" href="/app/app.css">
+  <script src="/app/app.js" defer></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="/app" aria-label="PeerTube Local home"><span class="brand-mark">▶</span><span>PeerTube <small>LOCAL</small></span></a>
+      <div class="sidebar-label">Browse</div>
+      <nav aria-label="Main navigation">
+        <button class="nav-item active" data-view="browse"><span>◫</span> Browse videos</button>
+        <button class="nav-item" data-view="following"><span>♡</span> My following</button>
+        <button class="nav-item" data-view="channel"><span>▦</span> Channels</button>
+        <button class="nav-item" data-view="upload"><span>↑</span> Publish video</button>
+        <button class="nav-item" data-view="lives"><span>◉</span> Live resources</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-note">Connected to the local PeerTube rebuild.</div>
+        <a href="/health" target="_blank" rel="noopener">Server health ↗</a>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">▶</span> PeerTube Local</div>
+        <div class="search-wrap"><span aria-hidden="true">⌕</span><input id="searchInput" type="search" placeholder="Filter videos in this channel" aria-label="Filter videos"></div>
+        <div class="top-actions"><span id="healthBadge" class="health-badge">Checking server</span><button id="authButton" class="button ghost">Sign in / Register</button><button class="button primary publish-shortcut" data-view="upload">＋ Publish</button></div>
+      </header>
+
+      <main>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <section id="browseView" class="view">
+          <div class="eyebrow">Local video space</div>
+          <div class="heading-row"><div><h1>Browse videos</h1><p class="muted">Choose a channel to browse its videos and processing status.</p></div><button id="refreshButton" class="button subtle">↻ Refresh</button></div>
+          <div class="channel-picker card"><label for="channelInput">Channel ID</label><div class="inline-form"><input id="channelInput" type="number" min="1" inputmode="numeric" placeholder="e.g. 1"><button id="openChannelButton" class="button dark">Open channel</button></div><p id="channelHint" class="helper">Enter a channel ID or create a channel in Channels.</p></div>
+          <div class="section-heading"><h2 id="videoHeading">Channel videos</h2><div class="follow-actions"><span id="videoCount" class="count">0 videos</span><button id="followButton" class="button primary" hidden>Follow channel</button></div></div>
+          <div id="videoGrid" class="video-grid"></div>
+          <div id="videoEmpty" class="empty card">Open a channel to see its videos.</div>
+          <div class="lookup card"><div><h3>Open by video ID</h3><p class="muted">Find a video using its persistent ID.</p></div><form id="videoLookupForm" class="inline-form"><input id="videoIdInput" type="text" pattern="[a-f0-9]{32}" placeholder="32-character video ID" required><button class="button subtle">Open</button></form></div>
+        </section>
+
+        <section id="followingView" class="view" hidden>
+          <div class="eyebrow">Video space</div><h1>My following</h1><p class="muted">Browse the channels you follow.</p>
+          <div id="followingList" class="following-list"></div>
+        </section>
+
+        <section id="watchView" class="view" hidden>
+          <button id="backButton" class="text-button">← Back to browse</button>
+          <div class="watch-layout"><div><div class="player-shell"><video id="player" controls preload="metadata" playsinline></video><div id="playerMessage" class="player-message" hidden></div></div><h1 id="watchTitle" class="watch-title">Video</h1><div id="watchMeta" class="watch-meta"></div><div class="watch-actions"><button id="copyVideoId" class="button subtle">Copy video ID</button><a id="nativeWatchLink" class="button subtle" target="_blank" rel="noopener">Open native player ↗</a><button id="privateLoadButton" class="button subtle" hidden>Load private video</button></div><div id="privateHelp" class="helper" hidden>Private playback uses your session token and loads the media into browser memory. Use small files for this test.</div></div><aside class="watch-side card"><div class="eyebrow">Video details</div><dl id="videoDetails"></dl><div id="videoOwnerTools" hidden><h3>Manage video</h3><form id="videoEditForm"><label for="videoTitleEdit">Title</label><input id="videoTitleEdit" required maxlength="200"><label for="videoPrivacyEdit">Visibility</label><select id="videoPrivacyEdit"><option value="public">Public</option><option value="private">Private</option></select><button class="button dark full">Save changes</button></form><button id="deleteVideoButton" class="button danger full">Delete video</button></div></aside></div>
+        </section>
+
+        <section id="channelView" class="view" hidden>
+          <div class="eyebrow">Creator space</div><h1>Channels</h1><p class="muted">Create and rename channels and inspect their public pages.</p>
+          <div class="two-col"><div class="card"><h2>Current channel</h2><div id="channelSummary" class="summary">No channel selected.</div><form id="renameChannelForm"><label for="renameInput">Channel name</label><input id="renameInput" maxlength="100" required><button class="button dark">Save channel name</button></form><a id="publicChannelLink" class="text-link" target="_blank" rel="noopener" hidden>Open public channel page ↗</a></div><div class="card"><h2>Create channel</h2><p class="muted">Sign in first. The new channel becomes the selected channel.</p><form id="createChannelForm"><label for="createChannelName">Name</label><input id="createChannelName" maxlength="100" placeholder="My video channel" required><button class="button primary">Create channel</button></form></div></div>
+        </section>
+
+        <section id="uploadView" class="view" hidden>
+          <div class="eyebrow">Creator space</div><h1>Publish video</h1><p class="muted">Upload an original video to the selected channel and track its processing status.</p>
+          <div class="upload-card card"><form id="uploadForm"><label for="uploadTitle">Video title</label><input id="uploadTitle" maxlength="200" required placeholder="Enter a video title"><label for="uploadFile">Video file</label><input id="uploadFile" type="file" accept="video/*,.mkv,.webm" required><p class="helper">Files up to 16 GiB are accepted. Processing runs in the background. Keep this page open until the upload finishes.</p><button id="uploadButton" class="button primary">Start upload</button></form><div id="uploadProgressWrap" hidden><div class="progress-track"><div id="uploadProgress"></div></div><p id="uploadProgressText" class="helper">Uploading</p></div></div>
+        </section>
+
+        <section id="livesView" class="view" hidden>
+          <div class="eyebrow">Creator space</div><h1>Live resources</h1><p class="muted">Create and inspect live resource records. Live ingestion is not yet implemented.</p><div class="two-col"><div class="card"><h2>Live resources in this channel</h2><div id="liveList" class="list-empty">No channel selected.</div></div><div class="card"><h2>Create live record</h2><form id="liveForm"><label for="liveTitle">Title</label><input id="liveTitle" maxlength="200" required><button class="button dark">Create record</button></form></div></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="authDialog"><div class="dialog-head"><div><div class="eyebrow">Account</div><h2>Sign in or register</h2></div><button id="closeAuth" class="icon-button" aria-label="Close">×</button></div><div class="tab-row"><button id="loginTab" class="tab active" type="button">Sign in</button><button id="registerTab" class="tab" type="button">Register</button></div><form id="authForm"><label for="username">Username</label><input id="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,32}" required><label for="password">Password</label><input id="password" type="password" minlength="8" maxlength="128" autocomplete="current-password" required><button id="authSubmit" class="button primary full">Sign in</button></form><p class="helper">Usernames contain 3–32 letters, digits or underscores. Passwords contain 8–128 characters.</p></dialog>
+</body>
+</html>

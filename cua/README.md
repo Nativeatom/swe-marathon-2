@@ -295,17 +295,18 @@ missed the action or never captured the result, run the workflow again.
 Keep the original context and parameters. Compare `shots_judged` and the
 images themselves. Missing images can change the selection.
 
-**Check retries before replay.** If several traces contain the same criterion,
-`rejudge` uses the last one in sorted path order. The original grade may have
-kept an earlier attempt. For example, a failed retest in `run_1_defect1`
-can leave the verdict from `run_1` in place.
+Place `reward-details.json` beside `cua_traces/`. If the run used a separate reward
+directory, pass `--reward-details /path/to/reward-details.json`.
 
-For a like-for-like comparison, work in a copy of the traces. For each
-`evidence.json`, keep only the `criterion_ids` whose original verdict in
-`reward-details.json` points to that directory via `artifacts_dir`. Verify
-each requested ID appears exactly once. Keep the timeline and images intact.
-With multiple Explorer samples, this replays the representative attempt
-for each criterion. It does not reproduce the vote across samples.
+For each criterion, `rejudge` follows the original verdict's `artifacts_dir`.
+It matches the session and attempt under the downloaded run, so keep that
+directory structure intact. With multiple Explorer samples this replays the
+representative attempt recorded for each criterion. It does not repeat the
+vote across samples.
+
+Without a report, a single trace or the last evidence retry within one
+rollout is sufficient. Ambiguous attempts or a missing recorded attempt
+produce an infrastructure error (exit 2).
 
 For a single session without shared context or parameters, run the following
 from the repository root with the paths and model for your trial.
