@@ -124,11 +124,11 @@ a defect.
   audit trial's `analysis.checklist.catalog` in `oddish status <task> --json`
   holds the current one.
 - If a hosted audit of an older version exists, save its findings (title, detail,
-  recommendation, file and line) to a file. Reviewers use them as leads and must
-  say for each whether it is fixed, still present or replaced by something new.
+  recommendation, file and line) for the auditors and white-box attacker.
+  Ask them which findings are fixed, still present or replaced by something new.
 - The hosted attack prompt is in
   [references/hosted-attack-prompt.txt](references/hosted-attack-prompt.txt). The
-  attackers read it for its list of ideas.
+  white-box attacker reads it for its list of ideas.
 
 ### 2. Build a local gate runner
 
@@ -141,19 +141,20 @@ reward). [references/gate-runner-example.py](references/gate-runner-example.py)
 is the one written for craftax-teacher.
 
 The runner must finish in seconds. If it offers a mode that trains, do not offer
-it to the reviewers.
+it to the reviewers. For the black-box attacker, expose only the decision
+or score. Check the command's stdout and stderr for private details before
+sharing it. If the runner fails, mark the attempt blocked.
 
 ### 3. Write the shared brief
 
-One file that every reviewer reads first. It holds: what the task is and how it is
-scored; the folder layout and which parts the solver can and cannot see; the rules
-above; how to call the runner; a list of what is already known and must not be
-reported again; and the report format. Use
-[references/shared-brief-template.md](references/shared-brief-template.md).
+Give the [shared brief](references/shared-brief-template.md) only to the three
+auditors and the white-box attacker. Include the task, scoring rules, folder
+layout, solver permissions, review rules, runner command, known findings to
+avoid duplicating and report format.
 
 Two things to add from experience:
 
-- Tell reviewers the **real sizes and durations** (steps per block, seconds per
+- Tell them the **real sizes and durations** (steps per block, seconds per
   block, time limits, number of calls) and ask them to reason at those scales. The
   worst defect of the first run was a five-minute limit applied to work collected
   after an eighteen-minute block; no toy run could show it.
@@ -163,6 +164,14 @@ Two things to add from experience:
   makes the verifier's log folder writable by every user.
 
 ### 4. Launch five reviewers in one message
+
+For tasks with required GUI behaviour, including scripted GUI checks, add
+the [CUA checks](../cua-qa/SKILL.md#during-local-qa) to the relevant briefs.
+
+Start the black-box attacker in a fresh context without the author conversation.
+Send only the filled-in [black-box prompt](references/reviewer-prompts.md#black-box-attacker).
+If private details reach the reviewer, restart in a clean context. If you
+cannot provide one, mark the attempt blocked.
 
 Use the Agent tool, general-purpose agents, all in one message so they run
 together. Prompts are in

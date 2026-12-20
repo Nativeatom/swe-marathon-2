@@ -1,0 +1,24 @@
+name: CUA rubric lint
+
+on:
+  pull_request:
+    paths:
+      - "tasks/**/tests/cua/**"
+      - "cua/**"
+      - ".github/workflows/cua-lint.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Compare the PR merge commit with its base parent.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+      - name: Lint affected CUA tasks
+        run: uv run --project cua --frozen --no-dev python cua/tools/lint_tasks.py

@@ -50,6 +50,39 @@ from the [v2 requirements](requirement.md#llm-judges). Check that the installed 
 supports the package's task layout and verifier configuration. A rejected
 package or failed infrastructure setup is not an agent result.
 
+When hosted QA is enabled, Oddish audits the task version and carries those
+findings into its review of eligible agent trials. See `references/qa-contract.md`
+beside the installed skill. The hosted reviewer sees trial evidence in its own
+sandbox. It cannot relaunch the solver's final workspace. For GUI tasks, run
+[interactive CUA QA](skills/cua-qa/references/post-trial.md) separately
+with the preserved build and reference app.
+
+Use `oddish qa findings <task_id> --json` and `oddish status <trial_id> --json`
+to guide interactive probes. Match the findings to the task version. Check
+the running build even when the submission earned full credit.
+
+| Question | Where to look |
+| --- | --- |
+| What did the audit flag before the trial? | Task version findings in `audit_result.json`. |
+| Did execution finish? | Trial `status`. A successful run can earn zero. |
+| How much credit did the verifier award? | Trial `reward`. For a mixed verifier, read the task's component scores too. |
+| Was that outcome justified? | Eligible trial's `analysis.classification` and supporting evidence. |
+| Did the task version pass hosted review? | Task verdict in `qa_result.json`, when available. |
+
+Oddish distinguishes earned and unearned passes (`GOOD_SUCCESS`,
+`BAD_SUCCESS`), failures caused by the submission or task (`GOOD_FAILURE`,
+`BAD_FAILURE`) and `HARNESS_ERROR`. A task verdict is `accept` or `reject`.
+Leave absent classifications and verdicts unset. Local Markdown reports
+do not populate these fields. When following up on an existing finding,
+cite its ID and state whether it affected the recorded result.
+
+For an existing adversarial trial, read the attempt and its replay with
+`oddish adversarial <task_id> --show-run <trial_id> --json`. A passing replay
+means the grader awarded credit. Compare the submitted behavior with the
+brief before calling that credit unearned. Without `--show-run`, the command
+starts paid black-box and white-box attempts on the current version. Launch
+those separately from local review, only when authorized.
+
 Keep preflight results, Oddish QA verdicts, trial rewards, and artifact review
 separate in the author notes and PR. Tie them to the task revision or bundle hash.
 Record unresolved failures and missing evidence.

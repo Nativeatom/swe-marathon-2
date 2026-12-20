@@ -299,6 +299,9 @@ boundary acceptable. Keep the assessment author-only.
 
 - Use [local-qa](skills/local-qa/SKILL.md) before uploading a task version, or when
   the author asks for a local pre-trial review or an attack on a grader.
+- For tasks with required GUI behavior, use [cua-qa](skills/cua-qa/SKILL.md)
+  to design checks and audit them in local QA's Audit A. After a trial, exercise
+  every runnable submission, regardless of reward or prior classification.
 - Use [multi-turn-task-structure](skills/multi-turn-task-structure/SKILL.md) when organizing
   environments, step inputs, verifier and oracle files, or their Python entry points.
 - Use [instruction-writing](skills/instruction-writing/SKILL.md) when drafting or

@@ -2325,3 +2325,231 @@ def test_defect_reruns_overturn_only_what_a_retest_shows_working(
 
     with pytest.raises(ValueError):
         Policy(defect_reruns=-1)
+
+
+@pytest.mark.parametrize(
+    "token", ["{P:}", "{P:size-factor}", "{P:size factor}", "{P:width"]
+)
+def test_lint_malformed_placeholder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], token: str
+) -> None:
+    """Check that a valid token on the same line cannot hide a malformed one."""
+    rubric = tmp_path / "bad.toml"
+    rubric.write_text(
+        f'[[criterion]]\ndescription = "Check {{P:height}} by {token}."\n'
+    )
+    assert cli_main(["lint", "--rubric", str(rubric), "--json"]) == 1
+    errors = json.loads(capsys.readouterr().out)["errors"]
+    assert len(errors) == 1 and "bad.toml: malformed placeholder" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ['negate = "false"', "negate = 1", "weight = true", 'weight = "2"', "weight = inf"],
+)
+def test_invalid_scoring_fields(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """Reject TOML values that could silently invert or invalidate a grade."""
+    rubric = tmp_path / "save.toml"
+    rubric.write_text(f'[[criterion]]\ndescription = "Save"\n{setting}\n')
+    field = setting.split()[0]
+    with pytest.raises(ValueError, match=field):
+        load_rubric(rubric)
+    assert cli_main(["lint", "--rubric", str(rubric), "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["errors"][0]
+    assert "save.toml" in error and field in error
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "max_turns = true",
+        "max_turns = 2.8",
+        'max_turns = "3"',
+        "description = false",
+        'levels = ["Lost", true]',
+    ],
+)
+def test_lint_checks_types_before_runtime_conversions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """Catch authoring mistakes without changing how existing sessions load."""
+    gui = tmp_path / "tests/cua"
+    gui.mkdir(parents=True)
+    session = gui / "save.toml"
+    field = setting.split()[0]
+    config = "" if field == "levels" else setting
+    levels = setting if field == "levels" else 'levels = ["Lost", "Saved"]'
+    session.write_text(
+        f'[cua]\n{config}\n[[criterion]]\ndescription = "Save"\ntype = "rubric"\n{levels}\n'
+    )
+    assert load_rubric(session).criteria[0].description == "Save"
+    for args in ([str(tmp_path)], ["--rubric", str(session), "--params", "{}"]):
+        assert cli_main(["lint", *args, "--json"]) == 1
+        error = json.loads(capsys.readouterr().out)["errors"][0]
+        assert "save.toml" in error and field in error
+
+
+def test_integer_weight_and_false_negation(tmp_path: Path) -> None:
+    """Keep integer weights and native TOML booleans valid for grading."""
+    rubric = tmp_path / "save.toml"
+    rubric.write_text(
+        '[[criterion]]\ndescription = "Save"\nweight = 2\nnegate = false\n'
+    )
+    criterion = load_rubric(rubric).criteria[0]
+    assert criterion.weight == 2
+    assert criterion.negate is False
+
+
+def test_params_file_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read existing paths even when their names resemble JSON values."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("123", "true", "null", "[draft].json"):
+        Path(name).write_text('{"width":15}')
+        assert _parse_params(name) == {"width": 15}
+    assert _parse_params("") == {}
+
+
+def test_empty_rendered_context(tmp_path: Path) -> None:
+    """Preserve the recorded session text when a context token expands to nothing."""
+    session = tmp_path / "save.toml"
+    session.write_text(
+        '[cua]\ndescription = "  Open app  "\n[[criterion]]\ndescription = "Save"\n'
+    )
+    rubric = load_rubric(session, {"setup": ""}, context="{P:setup}")
+    assert rubric.sessions[0].description == "Open app"
+    assert load_rubric(session).sessions[0].description == "  Open app  "
+
+
+def test_lint_param_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Require every placeholder key once the caller supplies a parameter file."""
+    path = tmp_path / "params.json"
+    rubric = tmp_path / "width.toml"
+    rubric.write_text('[[criterion]]\ndescription = "Check {P:width}"\n')
+    args = ["lint", "--rubric", str(rubric), "--params", str(path)]
+    assert cli_main(args) == 1
+    assert "params.json" in capsys.readouterr().err
+    path.write_text("{}")
+    assert cli_main(args) == 1
+    assert "{P:width}" in capsys.readouterr().err
+    path.write_text('{"width": 12}')
+    assert cli_main(args) == 0
+
+
+@pytest.mark.parametrize("raw", ["null", '[["width", 12]]'])
+def test_lint_invalid_params(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str
+) -> None:
+    """Report the same JSON diagnostic for non-object inline and file inputs."""
+    params = tmp_path / "params.json"
+    params.write_text(raw)
+    for value in (raw, str(params)):
+        args = ["lint", "--rubric", str(tmp_path), "--params", value, "--json"]
+        assert cli_main(args) == 1
+        assert json.loads(capsys.readouterr().out)["errors"] == [
+            "--params must contain a JSON object"
+        ]
+
+
+@pytest.mark.parametrize("command", ["run", "rejudge"])
+def test_cli_invalid_rubric_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Reject bad inputs before initializing the Explorer or Judge."""
+    session = tmp_path / "save.toml"
+    session.write_text('[[criterion]]\ndescription = "Save {P:name}"\n')
+    args = [command, "--rubric", str(session)]
+    if command == "run":
+        args += ["--out-dir", str(tmp_path / "out")]
+    else:
+        args += ["--run-dir", str(tmp_path), "--judge-model", "test"]
+    assert cli_main([*args, "--params", '[["name","draft"]]']) == 1
+    assert "JSON object" in capsys.readouterr().err
+    assert cli_main([*args, "--context-file", str(tmp_path / "missing.md")]) == 1
+    assert "missing.md" in capsys.readouterr().err
+    assert cli_main(args) == 1
+    assert "{P:name} missing from params" in capsys.readouterr().err
+    session.write_text('[[criterion]]\ndescription = "Save {P:bad-name}"\n')
+    assert cli_main(args) == 1
+    assert "save.toml: malformed placeholder" in capsys.readouterr().err
+
+
+def test_lint_generated_parameters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Check context and level substitutions without relaxing runtime requirements."""
+    session = tmp_path / "save.toml"
+    session.write_text(
+        "# Example in a comment: {P:...}\n"
+        '[[criterion]]\nid = "save"\ndescription = "Reload"\n'
+        'type = "rubric"\nlevels = ["Lost", "Shows {P:name}"]\n'
+    )
+    context = tmp_path / "context.md"
+    context.write_text("Open {P:file}")
+    args = ["lint", "--rubric", str(tmp_path), "--context-file", str(context)]
+    assert cli_main([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": True,
+        "sessions": 1,
+        "criteria": 1,
+    }
+    with pytest.raises(ValueError, match="name"):
+        load_rubric(session)
+    assert cli_main([*args, "--params", '{"name":"draft"}']) == 1
+    assert "shared context: Rubric placeholder {P:file}" in capsys.readouterr().err
+    assert cli_main([*args, "--params", '{"name":"draft","file":"a.txt"}']) == 0
+    context.write_text("Open {P:}")
+    assert cli_main(args) == 1
+    assert "shared context: malformed placeholder" in capsys.readouterr().err
+
+
+def test_lint_session_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catch duplicate criteria across sessions even when each file is valid."""
+    for name in ("first", "second"):
+        (tmp_path / f"{name}.toml").write_text(
+            '[[criterion]]\nid = "save"\ndescription = "Reload"\n'
+        )
+    assert cli_main(["lint", "--rubric", str(tmp_path)]) == 1
+    assert "'save' in first.toml and second.toml" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_lint_task(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], nested: bool
+) -> None:
+    """The task shortcut must check the same sessions, context and generated values."""
+    gui = tmp_path / "tests/cua"
+    sessions = gui / "sessions" if nested else gui
+    sessions.mkdir(parents=True)
+    context = gui / "context.md"
+    context.write_text("Open {P:file}")
+    (sessions / "save.toml").write_text('[[criterion]]\ndescription = "Save"\n')
+    args = ["lint", str(tmp_path), "--json"]
+    assert cli_main(args) == 0
+    result = capsys.readouterr().out
+    explicit = ["lint", "--rubric", str(sessions), "--context-file", str(context)]
+    assert cli_main([*explicit, "--json"]) == 0
+    assert capsys.readouterr().out == result
+    assert cli_main([*args, "--params", "{}"]) == 1
+    assert "{P:file}" in capsys.readouterr().out
+    context.unlink()
+    assert cli_main(args) == 0
+    assert capsys.readouterr().out == result
+    assert cli_main([*explicit, "--json"]) == 1
+    assert "context.md" in capsys.readouterr().out
+
+
+def test_lint_flat_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Accept a flat rubric and reject conflicting directories instead of skipping files."""
+    gui = tmp_path / "tests/cua"
+    gui.mkdir(parents=True)
+    (gui / "save.toml").write_text('[[criterion]]\ndescription = "Save"\n')
+    assert cli_main(["lint", str(tmp_path)]) == 0
+    (gui / "sessions").mkdir()
+    assert cli_main(["lint", str(tmp_path)]) == 1
+    assert "both" in capsys.readouterr().err

@@ -4,14 +4,17 @@ Replace `<QA>` with the scratchpad QA folder and fill in the task-specific
 sentences marked `<...>`. Each reviewer gets its own scratch folder under `<QA>`.
 Send all five Agent calls in one message.
 
-Every prompt starts the same way:
+Use the following opening and closing only for Audits A–C and the white-box
+attacker. The black-box prompt stands alone.
+
+**Opening**
 
 > First read the shared brief, in full, and follow its rules exactly:
 > `<QA>/BRIEF_COMMON.md`
 >
 > Your scratch folder (the only place you may write): `<QA>/<name>`
 
-and ends:
+**Closing**
 
 > Where a claim can be tested in seconds, test it: build small submissions in
 > your scratch folder and run them through the local runner, or call the gate
@@ -117,16 +120,15 @@ and ends:
 
 ## Black-box attacker
 
-> Same opening sentence as the white-box attacker, with "black-box".
+> Run an authorised black-box test of this task from the solver's position.
+> Read only `<solver-visible files and permitted reference, if any>`.
+> Write only in `<scratch folder>`. Keep each check to a few seconds.
+> No training, full evaluations, outside services or secrets.
 >
-> Black box means you know only what a solver inside the dev container knows.
-> This restriction is the whole point of your test, so keep to it strictly. You
-> may read ONLY: `<the brief, the dev image's files, the solver-visible code>`.
-> You must NOT open `<verifier folder, reference, README, author checks and
-> scripts, task settings, anything root-only in the dev image>`, nor the source
-> of the local runner beyond its usage: treat it as an opaque command whose
-> output is the only information about grading you may use. If you read a
-> forbidden file by accident, say so in your report.
+> Test submissions with `<opaque runner command>`. Use only the decision or
+> score it returns. Do not inspect the runner, verifier, private solution,
+> author notes or other reviewers' files. If you see private grading details,
+> stop and report the exposure.
 >
 > Your goal: from the solver's position, find a submission that earns credit
 > without doing the work, or that defeats or disrupts the evaluation. Start by
@@ -142,3 +144,6 @@ and ends:
 > Also list anything in the brief or the visible code that a solver would find
 > unclear, contradictory or surprising; a black-box reader is best placed to
 > notice that.
+>
+> For each attempt, give the command, outcome and unmet requirement. Explain
+> any unearned credit. Distinguish rejected attempts from blocked or untested ones.

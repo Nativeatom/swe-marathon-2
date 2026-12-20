@@ -7,7 +7,14 @@ import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
 
 SCORE_MAP: dict[str, float] = {"pass": 1.0, "partial": 0.5, "fail": 0.0}
 _PARAM_RE = re.compile(r"\{P:([a-zA-Z0-9_]+)\}")
@@ -22,19 +29,6 @@ _ALLOWED_CRITERION_KEYS = {
     "weight",
     "negate",
 }
-
-
-def _substitute_params(text: str, params: dict[str, Any]) -> str:
-    if not text or "{P:" not in text:
-        return text
-
-    def _replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in params:
-            raise ValueError(f"Rubric placeholder {match.group(0)} missing from params")
-        return str(params[key])
-
-    return _PARAM_RE.sub(_replace, text)
 
 
 def status_from_score(score: float) -> Literal["pass", "partial", "fail"]:
@@ -59,8 +53,8 @@ class Criterion(BaseModel):
     description: str = Field(min_length=1)
     type: Literal["binary", "rubric"] = "binary"
     levels: list[str] = Field(default_factory=list)
-    weight: float = Field(default=1.0, gt=0)
-    negate: bool = False
+    weight: float = Field(default=1.0, gt=0, strict=True, allow_inf_nan=False)
+    negate: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def _validate_type_and_levels(self) -> Criterion:
@@ -110,15 +104,54 @@ class Rubric(BaseModel):
         session_ids = [s.id for s in self.sessions]
         if len(session_ids) != len(set(session_ids)):
             raise ValueError("Rubric session ids must be unique")
-        criterion_ids = [c.id for c in self.criteria]
-        if len(criterion_ids) != len(set(criterion_ids)):
-            raise ValueError("Rubric criteria must have unique ids across all sessions")
+        owners: dict[str, str] = {}
+        for session in self.sessions:
+            for criterion in session.criteria:
+                if criterion.id in owners:
+                    raise ValueError(
+                        f"Duplicate criterion {criterion.id!r} "
+                        f"in {owners[criterion.id]}.toml and {session.id}.toml"
+                    )
+                owners[criterion.id] = session.id
         return self
 
 
+class LintError(ValueError):
+    """A diagnostic for a session file or the shared context (path is None)."""
+
+    def __init__(self, path: Path | None, message: str) -> None:
+        """Keep the source for CI and name it once in the CLI message."""
+        self.path = path
+        prefix = f"{path.name if path else 'shared context'}: "
+        super().__init__(prefix + message.removeprefix(prefix))
+
+
+def _render(text: str, params: dict[str, Any] | None, source: Path | None) -> str:
+    """Validate placeholders in one field. Only lint may defer substitution."""
+    if "{P:" not in text:
+        return text
+    for line in text.splitlines():
+        if "{P:" in _PARAM_RE.sub("", line):
+            raise LintError(source, f"malformed placeholder in {line.strip()!r}")
+
+    def replace(match: re.Match[str]) -> str:
+        """Expand one key or keep the token when lint has no generated values."""
+        if params is None:
+            return match[0]
+        key = match[1]
+        if key not in params:
+            raise LintError(
+                source, f"Rubric placeholder {match[0]} missing from params"
+            )
+        return str(params[key])
+
+    return _PARAM_RE.sub(replace, text)
+
+
 def _load_session_toml(
-    path: Path, params: dict[str, Any], context: str = ""
+    path: Path, params: dict[str, Any] | None, context: str | None, *, for_lint: bool
 ) -> SessionSpec:
+    """Load one session, prepending the already rendered shared instructions."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     unknown_top = set(raw.keys()) - _ALLOWED_TOML_TOP_KEYS
     if unknown_top:
@@ -132,6 +165,12 @@ def _load_session_toml(
     unknown_cua = set(cua_cfg.keys()) - _ALLOWED_CUA_KEYS
     if unknown_cua:
         raise ValueError(f"{path.name}: unknown keys in [cua]: {sorted(unknown_cua)}")
+    # Check the authored types before the runtime converts older rubrics.
+    if for_lint:
+        if "max_turns" in cua_cfg and type(cua_cfg["max_turns"]) is not int:
+            raise TypeError("[cua] max_turns must be an integer")
+        if not isinstance(cua_cfg.get("description", ""), str):
+            raise TypeError("[cua] description must be a string")
 
     raw_criteria = raw.get("criterion")
     if not isinstance(raw_criteria, list) or not raw_criteria:
@@ -149,7 +188,9 @@ def _load_session_toml(
             )
         cid = str(entry.get("id") or entry.get("name") or f"{session_id}_{idx}")
         raw_levels = entry.get("levels", [])
-        if not isinstance(raw_levels, list):
+        if not isinstance(raw_levels, list) or (
+            for_lint and any(not isinstance(level, str) for level in raw_levels)
+        ):
             raise TypeError(
                 f"{path.name}: criterion {cid!r} 'levels' must be a list of strings"
             )
@@ -161,20 +202,19 @@ def _load_session_toml(
         criteria.append(
             Criterion(
                 id=cid,
-                description=_substitute_params(raw_desc, params),
+                description=_render(raw_desc, params, path),
                 type=entry.get("type", "binary"),
-                levels=[_substitute_params(str(lv), params) for lv in raw_levels],
-                weight=float(entry.get("weight", 1.0)),
-                negate=bool(entry.get("negate", False)),
+                levels=[_render(str(lv), params, path) for lv in raw_levels],
+                weight=entry.get("weight", 1.0),
+                negate=entry.get("negate", False),
             )
         )
 
     default_turns = len(criteria) * 20 + 4
     max_turns = int(cua_cfg.get("max_turns", default_turns))
-    description = _substitute_params(str(cua_cfg.get("description", "")), params)
-    if context.strip():
-        shared = _substitute_params(context.strip(), params)
-        description = f"{shared}\n\n{description.strip()}".strip()
+    description = _render(str(cua_cfg.get("description", "")), params, path)
+    if context is not None:
+        description = f"{context}\n\n{description.strip()}".strip()
     return SessionSpec(
         id=session_id,
         description=description,
@@ -183,25 +223,86 @@ def _load_session_toml(
     )
 
 
-def load_rubric(
-    path: Path, params: dict[str, Any] | None = None, *, context: str = ""
-) -> Rubric:
-    """Load a TOML rubric from a single `.toml` file or a directory of `.toml` files.
-
-    `context` is shared text put before every session's `[cua] description` (how to start the
-    app, what is on screen, rules common to all sessions); `{P:name}` placeholders apply to it too.
-    """
-    p = params or {}
+def _rubric_files(path: Path) -> list[Path]:
+    """Resolve one session or the ordered TOML files shared by lint and run."""
     if path.is_dir():
         toml_files = sorted(path.glob("*.toml"))
         if not toml_files:
             raise ValueError(f"No .toml rubric files found in {path}")
-        return Rubric(sessions=[_load_session_toml(f, p, context) for f in toml_files])
+        return toml_files
     if path.suffix != ".toml":
         raise ValueError(
             f"Expected a .toml rubric file or directory of .toml files, got {path}"
         )
-    return Rubric(sessions=[_load_session_toml(path, p, context)])
+    return [path]
+
+
+def load_rubric(
+    path: Path,
+    params: dict[str, Any] | None = None,
+    *,
+    context: str = "",
+    for_lint: bool = False,
+) -> Rubric:
+    """Validate and render a rubric for lint, run or rejudge.
+
+    Args:
+        path: One session TOML file or a directory of sessions.
+        params: Values for {P:name} placeholders. An explicit mapping must be complete.
+        context: Shared instructions prepended to each session.
+        for_lint: Check TOML types before conversion and defer missing generated
+            values when no parameter mapping was supplied.
+
+    Returns:
+        All sessions in filename order with globally unique criterion IDs.
+
+    Raises:
+        ValueError: A placeholder or rubric is invalid.
+        OSError: A file cannot be read.
+    """
+    if params is None and not for_lint:
+        params = {}
+    # A supplied context still normalizes session whitespace if it renders empty.
+    context = context.strip()
+    shared = _render(context, params, source=None) if context else None
+    sessions = []
+    for file in _rubric_files(path):
+        try:
+            sessions.append(_load_session_toml(file, params, shared, for_lint=for_lint))
+        except LintError:
+            raise
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise LintError(file, str(exc)) from exc
+    try:
+        return Rubric(sessions=sessions)
+    except ValidationError as exc:
+        # Show the cross-session conflict without dumping the parsed rubric.
+        raise ValueError(exc.errors()[0]["msg"].removeprefix("Value error, ")) from exc
+
+
+def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
+    """Lint the standard task or step layout for both the CLI and PR checks.
+
+    Args:
+        task: Directory containing tests/cua. Both layouts accept an optional context.md.
+        params: Optional placeholder values. Omit to check syntax only.
+
+    Returns:
+        All checked sessions, validated together for unique criterion IDs.
+
+    Raises:
+        OSError: A required file is missing or unreadable.
+        ValueError: The rubric or shared context is invalid.
+    """
+    gui = task / "tests/cua"
+    sessions = gui / "sessions"
+    context = gui / "context.md"
+    if not sessions.is_dir():
+        sessions = gui
+    elif any(gui.glob("*.toml")):
+        raise ValueError(f"Found rubric files in both {gui} and {sessions}")
+    shared = context.read_text(encoding="utf-8") if context.exists() else ""
+    return load_rubric(sessions, params, context=shared, for_lint=True)
 
 
 class StepRecord(BaseModel):

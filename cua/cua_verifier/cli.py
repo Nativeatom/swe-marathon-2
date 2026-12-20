@@ -1,4 +1,4 @@
-"""CLI entrypoint (`cua-verify`) for running CUA verification and offline judge recalibration."""
+"""Lint CUA rubrics, run verification and rejudge saved evidence."""
 
 from __future__ import annotations
 
@@ -19,29 +19,28 @@ from cua_verifier.executor import (
 )
 from cua_verifier.explorer import PydanticAiExplorer
 from cua_verifier.judge import MultimodalJudge, rejudge_run
-from cua_verifier.schema import load_rubric
+from cua_verifier.schema import Rubric, lint_task, load_rubric
 from cua_verifier.session import BashPolicy
 from cua_verifier.target import AppTarget
 
 
-def _parse_params(raw: str | None) -> dict[str, Any]:
+def _parse_params(raw: str) -> dict[str, Any]:
+    """Read --params as an inline JSON object or a UTF-8 file containing one."""
     if not raw:
         return {}
-    stripped = raw.lstrip()
-    if stripped.startswith("{"):
-        return dict(json.loads(stripped))
+    if raw.lstrip().startswith("{"):
+        return json.loads(raw)
     path = Path(raw)
-    try:
-        is_file = path.is_file()
-    except OSError:
-        is_file = False
-    if is_file:
-        return dict(json.loads(path.read_text(encoding="utf-8")))
-    return dict(json.loads(raw))
-
-
-def _read_context(path: str | None) -> str:
-    return Path(path).read_text(encoding="utf-8") if path else ""
+    if path.is_file():
+        params = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        try:
+            params = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"No parameter file found at {path}") from exc
+    if not isinstance(params, dict):
+        raise TypeError("--params must contain a JSON object")
+    return params
 
 
 def _parse_blocked_patterns(entries: list[str]) -> list[tuple[str, str]]:
@@ -55,11 +54,10 @@ def _parse_blocked_patterns(entries: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-async def _cmd_run(args: argparse.Namespace) -> int:
-    params = _parse_params(args.params)
-    rubric = load_rubric(
-        Path(args.rubric), params=params, context=_read_context(args.context_file)
-    )
+async def _cmd_run(
+    args: argparse.Namespace, rubric: Rubric, params: dict[str, Any]
+) -> int:
+    """Run verification with validated inputs and return the CLI exit code."""
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -158,11 +156,10 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _cmd_rejudge(args: argparse.Namespace) -> int:
-    params = _parse_params(args.params)
-    rubric = load_rubric(
-        Path(args.rubric), params=params, context=_read_context(args.context_file)
-    )
+async def _cmd_rejudge(
+    args: argparse.Namespace, rubric: Rubric, params: dict[str, Any]
+) -> int:
+    """Run the Judge on saved evidence with validated inputs and return the CLI exit code."""
     judge = MultimodalJudge(
         args.judge_model,
         max_shots=args.max_judge_shots,
@@ -211,6 +208,16 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
     return 2 if report.has_infra_error else 0
 
 
+def _cmd_lint(rubric: Rubric, *, as_json: bool) -> int:
+    """Print the validated session and criterion counts and return success."""
+    sessions, criteria = len(rubric.sessions), len(rubric.criteria)
+    if as_json:
+        print(json.dumps({"ok": True, "sessions": sessions, "criteria": criteria}))
+    else:
+        print(f"OK: {sessions} session(s), {criteria} criteria")
+    return 0
+
+
 def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> None:
     p.add_argument(
         "--unmeasured",
@@ -227,9 +234,11 @@ def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> 
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the three CUA commands with shared rubric input options."""
     parser = argparse.ArgumentParser(
         prog="cua-verify", description="Centralized CUA verifier CLI."
     )
+    parser.set_defaults(task=None, json=False)
     sub = parser.add_subparsers(dest="command", required=True)
 
     run_p = sub.add_parser(
@@ -260,17 +269,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument("--health-url", help="Optional health check URL")
     run_p.add_argument("--health-timeout-s", type=float, default=30.0)
-    run_p.add_argument(
-        "--params",
-        help="JSON string or path to JSON file for {P:name} rubric placeholders",
-    )
-    run_p.add_argument(
-        "--context-file",
-        help=(
-            "Text file put before every session's [cua] description: instructions and context "
-            "shared by all sessions ({P:name} placeholders apply)"
-        ),
-    )
     run_p.add_argument("--explorer-model", default="anthropic:claude-sonnet-4-6")
     run_p.add_argument(
         "--judge-model", help="Judge model (defaults to --explorer-model)"
@@ -359,7 +357,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--trace-name", help="Optional Logfire span name")
 
     rej_p = sub.add_parser(
-        "rejudge", help="Offline re-judging from saved evidence.json files."
+        "rejudge",
+        help="Call the Judge again on saved evidence without running the Explorer.",
     )
     rej_p.add_argument(
         "--run-dir", required=True, help="Directory containing saved cua_traces/"
@@ -378,17 +377,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--judge-model", required=True, help="Pydantic AI model string for the judge"
     )
     rej_p.add_argument(
-        "--params",
-        help="JSON string or path to JSON file for {P:name} rubric placeholders",
-    )
-    rej_p.add_argument(
-        "--context-file",
-        help=(
-            "Text file put before every session's [cua] description: instructions and context "
-            "shared by all sessions ({P:name} placeholders apply)"
-        ),
-    )
-    rej_p.add_argument(
         "--judge-samples",
         type=int,
         default=1,
@@ -399,10 +387,39 @@ def build_parser() -> argparse.ArgumentParser:
     _add_unmeasured_args(rej_p, default_policy)
     rej_p.add_argument("--out", help="Optional output path for rejudged CuaReport JSON")
 
+    lint_p = sub.add_parser(
+        "lint",
+        help="Statically check CUA TOML rubric files and placeholders.",
+    )
+    source = lint_p.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "task", type=Path, nargs="?", help="Task or step directory containing tests/cua"
+    )
+    source.add_argument(
+        "--rubric",
+        help="Path to a .toml rubric file or directory of .toml files",
+    )
+    lint_p.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit lint result as JSON",
+    )
+
+    for command in (run_p, rej_p, lint_p):
+        command.add_argument(
+            "--context-file",
+            help="File of shared instructions prepended to every session",
+        )
+        command.add_argument(
+            "--params",
+            help="Values for {P:name} placeholders as a JSON object or a path to one",
+        )
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Validate CLI inputs before starting any model calls and return the exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "run":
@@ -417,10 +434,36 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if args.judge_bash_output_chars < 1:
             parser.error("--judge-bash-output-chars must be >= 1")
-        return asyncio.run(_cmd_run(args))
-    if args.command == "rejudge":
-        return asyncio.run(_cmd_rejudge(args))
-    return 1
+    if args.task is not None and args.context_file is not None:
+        parser.error("use --rubric with --context-file to specify custom paths")
+
+    try:
+        params = _parse_params(args.params) if args.params is not None else None
+        if args.task is not None:
+            rubric = lint_task(args.task, params=params)
+        else:
+            context = (
+                Path(args.context_file).read_text(encoding="utf-8")
+                if args.context_file
+                else ""
+            )
+            rubric = load_rubric(
+                Path(args.rubric),
+                params,
+                context=context,
+                for_lint=args.command == "lint",
+            )
+    except (TypeError, ValueError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [str(exc)]}))
+        else:
+            print(exc, file=sys.stderr)
+        return 1
+
+    if args.command == "lint":
+        return _cmd_lint(rubric, as_json=args.json)
+    execute = _cmd_run if args.command == "run" else _cmd_rejudge
+    return asyncio.run(execute(args, rubric, params or {}))
 
 
 if __name__ == "__main__":

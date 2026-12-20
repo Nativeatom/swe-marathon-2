@@ -105,6 +105,12 @@ interfaces and record results for each assessed dimension before aggregation.
 Follow the [verification requirements](resources/requirement.md#verification-and-solvability)
 and [function-contract skill](resources/skills/funtional-programmer/SKILL.md).
 
+For GUI tasks, [write a CUA session](cua/README.md#writing-toml-rubrics)
+when you need to see how a user performs an action. Verify the outcome
+in code when practical. For example, exercise Export in the UI and open
+the resulting file with a parser. [Lint the rubric](cua/README.md#lint-a-rubric)
+before running the app.
+
 Document the [reward formula](resources/requirement.md#reward-justification) in
 the task README, including partial credit, missing or skipped cases, and turn
 aggregation. Keep denominators fixed on candidate failures. Infrastructure or
@@ -148,6 +154,12 @@ Record the oracle’s provenance when you validate one. The repository’s
 [commit hook](resources/CI.md) runs Ruff.
 Record commands, results, and the revision reviewed in the development log.
 
+Before uploading a GUI task, run [local-qa](resources/skills/local-qa/SKILL.md)
+on the task directory. Audit A includes the
+[pre-trial CUA review](resources/skills/cua-qa/references/pre-trial.md).
+Read the combined findings, fix confirmed defects and retest the affected
+workflows. Record any checks that still need a running build.
+
 ## 5. Test the task with Oddish
 
 Use [Oddish](resources/ODDISH.md) for package preflight, trials, QA, and artifact
@@ -162,6 +174,11 @@ deliverables, preserved state, check results, and failure points. Record task an
 bundle versions alongside model settings and execution evidence. Keep preflight,
 QA verdicts, trial rewards, and artifact review separate. A package rejection or
 infrastructure failure is not evidence that the task is difficult for an agent.
+
+For GUI trials, preserve the submitted build, matching reference and verifier
+logs. Ask your agent to [review the grade](cua/README.md#review-a-trial)
+even for full-credit runs. Hosted QA can inspect saved evidence. Interactive
+replay requires the applications.
 
 Use the task README for durable findings and links to evidence. Detailed local
 outputs can stay in `experiment/`. State what remains untested; a high reward
