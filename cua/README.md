@@ -292,21 +292,23 @@ should show the new line.
 
 Use `rejudge` to test a Judge change on saved evidence. If the Explorer
 missed the action or never captured the result, run the workflow again.
-Keep the original context and parameters. Compare `shots_judged` and the
-images themselves. Missing images can change the selection.
+Keep the original rubric, context and parameters for prompt comparisons.
 
 Place `reward-details.json` beside `cua_traces/`. If the run used a separate reward
 directory, pass `--reward-details /path/to/reward-details.json`.
 
-For each criterion, `rejudge` follows the original verdict's `artifacts_dir`.
-It matches the session and attempt under the downloaded run, so keep that
-directory structure intact. With multiple Explorer samples this replays the
-representative attempt recorded for each criterion. It does not repeat the
-vote across samples.
+By default, `rejudge` follows each verdict's `artifacts_dir` and reuses its
+`shots_judged` list, including an empty list. Keep the session and attempt
+directories intact. A missing or ambiguous attempt or recorded screenshot
+produces an infrastructure error (exit 2). With multiple Explorer samples,
+replay uses the representative attempt for each criterion and skips voting
+across attempts.
 
-Without a report, a single trace or the last evidence retry within one
-rollout is sufficient. Ambiguous attempts or a missing recorded attempt
-produce an infrastructure error (exit 2).
+Without a report, replay requires a single attempt or the last evidence
+retry within one rollout. If no screenshot list was recorded, the Judge
+selects up to 16 frames from the trace. To test a different selection,
+pass `--max-judge-shots N`. This reselects frames from the same attempt,
+even when the original report is present.
 
 For a single session without shared context or parameters, run the following
 from the repository root with the paths and model for your trial.

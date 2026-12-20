@@ -877,6 +877,111 @@ def test_rejudge_attempt_selection(
             assert verdict.status == ("error" if name is None else "pass")
 
 
+def test_rejudge_recorded_screenshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay each verdict's images from a downloaded attempt, even with extra frames."""
+    folder = tmp_path / "cua_traces/editor/run_1"
+    (folder / "shots").mkdir(parents=True)
+    (folder / "initial.png").write_bytes(b"initial")
+    (folder / "extra.png").write_bytes(b"extra")
+    (folder / "shots/saved.png").write_bytes(b"saved")
+    evidence = SessionEvidence(
+        session_id="editor",
+        criterion_ids=["save", "export"],
+        screenshots=["initial.png", "extra.png", "shots/saved.png"],
+        named_shots={"save": ["shots/saved.png"]},
+    )
+    (folder / "evidence.json").write_text(evidence.model_dump_json())
+    rubric = tmp_path / "editor.toml"
+    rubric.write_text(
+        '[[criterion]]\nid = "save"\ndescription = "Save"\n'
+        '[[criterion]]\nid = "export"\ndescription = "Export"\n'
+    )
+    original = CuaReport(
+        backend="test",
+        explorer_model="stub",
+        verdicts=[
+            CriterionVerdict(
+                criterion_id=cid,
+                status="fail",
+                reason="old",
+                artifacts_dir="/old/editor/run_1",
+                shots_judged=names,
+            )
+            for cid, names in [("save", ["initial.png", "saved.png"]), ("export", [])]
+        ],
+    )
+    write_reward_outputs(original, tmp_path)
+    seen: dict[str, list[bytes]] = {}
+
+    async def record(
+        self: MultimodalJudge,
+        criterion: Criterion,
+        evidence: SessionEvidence,
+        shots: list[Path],
+        payload: list[Any],
+    ) -> tuple[CriterionVerdict, str]:
+        """Capture actual payload bytes before any model call."""
+        seen[criterion.id] = [x.data for x in payload if isinstance(x, BinaryImage)]
+        return CriterionVerdict(
+            criterion_id=criterion.id, status="pass", reason="ok"
+        ), self.model
+
+    monkeypatch.setattr(MultimodalJudge, "_grade_once", record)
+    args = [
+        "rejudge",
+        "--run-dir",
+        str(tmp_path),
+        "--rubric",
+        str(rubric),
+        "--judge-model",
+        "test",
+    ]
+    assert cli_main(args) == 0
+    assert seen == {"save": [b"initial", b"saved"], "export": []}
+
+    # Explicit selection experiments may sample different frames from the same attempt.
+    assert cli_main([*args, "--max-judge-shots", "1"]) == 0
+    assert seen == {"save": [b"saved"], "export": [b"saved"]}
+
+    # A legacy verdict without the field differs from an explicit empty list.
+    legacy = original.model_dump()
+    del legacy["verdicts"][0]["shots_judged"]
+    details = tmp_path / "reward-details.json"
+    details.write_text(json.dumps(legacy))
+    assert cli_main(args) == 0
+    assert seen == {"save": [b"initial", b"extra", b"saved"], "export": []}
+    details.write_text(original.model_dump_json())
+
+    # An ambiguous basename cannot identify which image the Judge received.
+    (folder / "saved.png").write_bytes(b"other")
+    seen.clear()
+    assert cli_main(args) == 2
+    assert seen == {"export": []}
+    (folder / "saved.png").unlink()
+
+    # A missing selected image must not be replaced by another available frame.
+    (folder / "shots/saved.png").unlink()
+    seen.clear()
+    assert cli_main(args) == 2
+    assert seen == {"export": []}
+
+
+def test_recorded_shots_stay_in_attempt(tmp_path: Path) -> None:
+    """A downloaded report cannot select a file in another attempt by name or link."""
+    from cua_verifier.judge import _recorded_shots
+
+    attempt = tmp_path / "run_1"
+    attempt.mkdir()
+    outside = tmp_path / "other.png"
+    outside.write_bytes(b"other")
+    (attempt / "link.png").symlink_to(outside)
+    for name in ("../other.png", str(outside), "link.png"):
+        with pytest.raises(ValueError, match="recorded screenshot"):
+            _recorded_shots(attempt, [name])
+
+
 def test_rejudge_separate_report(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

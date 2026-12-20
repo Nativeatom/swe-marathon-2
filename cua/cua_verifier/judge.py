@@ -460,15 +460,18 @@ class MultimodalJudge:
         *,
         rubric_description: str = "",
         samples: int = 1,
+        shots: list[Path] | None = None,
     ) -> tuple[CriterionVerdict, str]:
+        """Grade fixed replay images, or select frames from the session when omitted."""
         if samples < 1:
             raise ValueError("judge samples must be >= 1")
-        shots = select_shots_for_criterion(
-            evidence,
-            criterion.id,
-            max_shots=self.max_shots,
-            tail_anchor=self.tail_anchor,
-        )
+        if shots is None:
+            shots = select_shots_for_criterion(
+                evidence,
+                criterion.id,
+                max_shots=self.max_shots,
+                tail_anchor=self.tail_anchor,
+            )
         payload = build_judge_payload(
             criterion,
             evidence,
@@ -495,14 +498,14 @@ class MultimodalJudge:
 def _replay_evidence(
     criterion_id: str,
     candidates: dict[Path, SessionEvidence],
-    recorded: dict[str, str | None] | None,
+    recorded: dict[str, CriterionVerdict] | None,
 ) -> SessionEvidence:
     """Select one saved attempt for a criterion, including after a download.
 
     Args:
         criterion_id: Criterion being regraded.
         candidates: Local attempt directories whose evidence lists the criterion.
-        recorded: Original verdict paths, or None for a trace-only run.
+        recorded: Original verdicts, or None for a trace-only run.
 
     Returns:
         Evidence for the recorded attempt, or the unique trace-only choice.
@@ -511,7 +514,8 @@ def _replay_evidence(
         ValueError: The attempt is missing or ambiguous.
     """
     if recorded is not None:
-        original = recorded.get(criterion_id)
+        verdict = recorded.get(criterion_id)
+        original = verdict.artifacts_dir if verdict else None
         if not original:
             raise ValueError(f"No recorded artifacts_dir for {criterion_id!r}")
         # Match session/attempt under the local run. Never open the recorded path.
@@ -543,6 +547,29 @@ def _replay_evidence(
     return retries[max(retries)]
 
 
+def _recorded_shots(attempt: Path, names: list[str]) -> list[Path]:
+    """Resolve the ordered verdict filenames within one downloaded attempt.
+
+    The harness saves automatic frames at the root and named frames in shots/.
+    Verdicts store only basenames, so an absent or ambiguous match is an error.
+    """
+    shots = []
+    for name in names:
+        if Path(name).name != name or not name.endswith(".png"):
+            raise ValueError(f"Invalid recorded screenshot name: {name!r}")
+        matches = [
+            path
+            for path in (attempt / name, attempt / "shots" / name)
+            if path.is_file() and path.resolve().is_relative_to(attempt.resolve())
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected one recorded screenshot {name!r} in {attempt}, found {len(matches)}"
+            )
+        shots.append(matches[0])
+    return shots
+
+
 async def rejudge_run(
     run_dir: Path,
     rubric: Rubric,
@@ -551,6 +578,7 @@ async def rejudge_run(
     params: dict[str, Any] | None = None,
     judge_samples: int = 1,
     reward_details: Path | None = None,
+    reselect_shots: bool = False,
 ) -> CuaReport:
     """Regrade one representative attempt per criterion without rerunning the Explorer.
 
@@ -561,6 +589,8 @@ async def rejudge_run(
         params: Rendered rubric parameters to store in the new report.
         judge_samples: Maximum Judge votes per criterion on the same evidence.
         reward_details: Original report path, defaulting to the run's reward-details.json.
+        reselect_shots: Apply the Judge's current screenshot budget instead of
+            replaying the recorded selection. Does not change attempt selection.
 
     Returns:
         Fresh verdicts, with infrastructure errors for missing or ambiguous attempts.
@@ -575,7 +605,7 @@ async def rejudge_run(
     recorded = None
     if reward_details is not None:
         original = CuaReport.model_validate_json(reward_details.read_bytes())
-        recorded = {v.criterion_id: v.artifacts_dir for v in original.verdicts}
+        recorded = {v.criterion_id: v for v in original.verdicts}
         if len(recorded) != len(original.verdicts):
             raise ValueError(f"Duplicate verdicts in {reward_details}")
 
@@ -599,11 +629,21 @@ async def rejudge_run(
                 ev = _replay_evidence(
                     criterion.id, evidence_by_criterion.get(criterion.id, {}), recorded
                 )
+                shots = None
+                if recorded is not None and not reselect_shots:
+                    saved = recorded[criterion.id]
+                    # An explicit empty list is a valid text-only judgment.
+                    if "shots_judged" in saved.model_fields_set:
+                        assert ev.artifacts_dir is not None
+                        shots = _recorded_shots(
+                            Path(ev.artifacts_dir), saved.shots_judged
+                        )
                 verdict, resolved = await judge.grade_criterion(
                     criterion,
                     ev,
                     rubric_description=session.description,
                     samples=judge_samples,
+                    shots=shots,
                 )
                 judge_resolved = resolved
                 verdicts.append(verdict)
