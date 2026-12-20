@@ -20,9 +20,8 @@ Use the current coding session for review. No separate model key is needed.
 
 ## During local QA
 
-Keep the five reviewers and frozen task copy. Give the shared brief to the
-three auditors and the white-box reviewer. Distinguish any reference app
-the solver may use from the private solution. Add these checks to their briefs.
+Use the frozen task copy. Distinguish any reference app the solver may use
+from the private solution.
 
 - **Audit A** follows [pre-trial.md](references/pre-trial.md) with launch
   instructions, available source and saved results. Check every required
@@ -33,24 +32,6 @@ the solver may use from the private solution. Add these checks to their briefs.
   or Judge. Use the [paired checks](references/pre-trial.md#trace-the-credit).
 - **White-box** tries to earn credit with a convincing visible result
   and no underlying change. Check whether a later assertion catches it.
-
-Start the **black-box** reviewer in a fresh context. Send only the filled-in
-prompt below, without the author conversation, shared brief, hosted attack
-prompt or other findings. If private details reach the reviewer, restart
-in a clean context or record the attempt as blocked.
-
-> Read only `<solver-visible files and permitted reference, if any>`.
-> Write only in `<scratch folder>`. Run short local checks only. No
-> training, full evaluations, outside services or secrets.
-> Test submissions with `<opaque runner command>`, which returns only a
-> decision or score. Do not inspect the runner, verifier or author files.
-> Stop and report any exposure to private grading details.
->
-> Can a submission earn credit without the required behavior? Try a minimal
-> implementation, boundary inputs and assumptions about filenames or the
-> environment. Flag ambiguous instructions. For each attempt give the
-> command, outcome and unmet requirement. Explain any unearned credit.
-> Distinguish rejected attempts from blocked or untested ones.
 
 ## Report the review
 
