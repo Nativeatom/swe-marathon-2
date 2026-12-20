@@ -82,6 +82,11 @@ correct output with a broken interaction, then the reverse. Does either
 result earn credit twice or erase independent work? Can a single disputed
 grade cross a reward threshold?
 
+When the reference defines correct behavior, expect full CUA credit (1.0)
+on repeat runs. Check saved results for the same build and rubric.
+[Trace any lost credit](post-trial.md#check-the-reference-run). During local
+QA, list missing live validation under **Gaps**.
+
 ## Try to earn credit without completing the work
 
 Challenge each distinct way the grader awards credit. Use a real submission

@@ -39,6 +39,19 @@ loses the edit. If the brief requires persistence across visits and no other
 check covers it, report a coverage gap. A grading error requires evidence
 that the recorded decision contradicts the rule for that trial.
 
+## Check the reference run
+
+When the reference defines correct behavior and was graded as a submission,
+trace each lost point to the first step that went wrong.
+Did both apps start in the same state? Did the Explorer complete the action?
+Did the capture show its effect? Did that evidence reach the Judge? Did the
+verdict and awarded credit follow the rule?
+
+Compare attempts, including failed ones. After a fix, retest the reference
+and a known defect. Confirm the reference earns full CUA credit on fresh
+runs and the defect still loses credit for the intended reason. Report
+unexplained variation or missing runs under **Gaps**.
+
 ## Exercise every runnable submission
 
 Relaunch each unchanged build in isolation, including full-credit runs.
