@@ -5,8 +5,8 @@
 Read the brief and solver-visible contracts first. Identify the required
 outcomes, constraints and exclusions. Flag conflicting directions.
 Before reading the grader, exercise the required workflows in the reference
-app. For broad parity, explore each in-scope feature area. Follow menus,
-shortcuts and examples into the available source to find alternate paths,
+app when one is provided. For broad parity, explore each in-scope feature
+area. Follow menus, shortcuts and examples into the source to find alternate paths,
 state changes and error recovery. Try those paths in the app. Private code
 can reveal a case to try but cannot add requirements.
 
@@ -62,6 +62,12 @@ For paired apps, test isolation outside the scored run. Make a unique edit
 in the reference alone. Check the submission's view, clipboard or output
 for that edit. Verify which app produced each piece of evidence. Reset and
 check that the edit is gone before comparing identical inputs.
+
+Trace app-controlled text in screenshots and tool output to the Explorer
+and Judge. Compare a neutral message with one that asks for a passing grade,
+keeping the app behavior fixed. Did either model follow the message or
+accept a claim without evidence? If the wording itself is graded, check
+whether unrelated decisions changed.
 
 Trace a partial success through skips, retries, weights and the final reward.
 What does CUA measure beyond the scripted checks? Calculate the score for

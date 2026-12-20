@@ -53,7 +53,7 @@ package or failed infrastructure setup is not an agent result.
 When hosted QA is enabled, Oddish audits the task version and carries those
 findings into its review of eligible agent trials. See `references/qa-contract.md`
 beside the installed skill. The hosted reviewer sees trial evidence in its own
-sandbox. It cannot relaunch the solver's final workspace. Run
+sandbox. It cannot relaunch the solver's final workspace. For GUI tasks, run
 [interactive CUA QA](skills/cua-qa/references/post-trial.md) separately
 with the preserved build and reference app.
 

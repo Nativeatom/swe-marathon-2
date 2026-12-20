@@ -154,8 +154,8 @@ Record the oracle’s provenance when you validate one. The repository’s
 [commit hook](resources/CI.md) runs Ruff.
 Record commands, results, and the revision reviewed in the development log.
 
-Before upload, ask your coding agent to run [local-qa](resources/skills/local-qa/SKILL.md)
-on the task directory. For GUI tasks, Audit A includes the
+Before uploading a GUI task, run [local-qa](resources/skills/local-qa/SKILL.md)
+on the task directory. Audit A includes the
 [pre-trial CUA review](resources/skills/cua-qa/references/pre-trial.md).
 Read the combined findings, fix confirmed defects and retest the affected
 workflows. Record any checks that still need a running build.

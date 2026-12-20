@@ -39,10 +39,10 @@ that the recorded decision contradicts the rule for that trial.
 
 ## Exercise every runnable submission
 
-Launch the unchanged build in isolation. For reference comparisons, start
-both apps from equivalent fresh state. If the brief specifies the expected
-behavior directly, test against it. Report blocked builds and missing
-references.
+Relaunch each unchanged build in isolation, including full-credit runs.
+Where the brief requires parity, run the matching reference from equivalent
+fresh state with the same input. For behavior specified directly, test
+against the brief. Report blocked builds and missing references.
 
 If a result might belong to the reference or an earlier attempt, trace it
 back to the window, file or account that produced it. Repeat the
@@ -69,8 +69,9 @@ response unverified.
 
 Revisit each relevant pre-trial finding by ID when available. Did the
 submission use the weakness? Did it affect the reward? Cite the trial
-step or verdict for each answer. Leave unsupported conclusions open and
-list new findings separately.
+step or verdict for each answer. A replay can expose a new weakness.
+Only evidence from the original trial can tie it to the recorded grade.
+Leave unsupported conclusions open and list new findings separately.
 
 ## After a verifier change
 

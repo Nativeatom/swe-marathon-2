@@ -14,19 +14,20 @@ computed, with the formula.>
 Layout:
 - `instruction.md`: the brief the solver reads.
 - `environment/`: the dev image. <What the solver can read there and where it is mounted.>
-- `tests/`: private verifier files. Check for unintended exposure.
-- `solution/` (if present): private reference solution.
-- <Reference app or specification the solver can use, and permitted uses.>
+- `tests/`: the verifier image. Never visible to the solver.
+- `solution/`: the reference. Never visible to the solver.
 - `<other folders and what they are>`
 What travels from the dev container to the verifier: `<artifact paths>`.
 
 ## Real sizes and durations
 
-Check the full workload against these limits.
-
+Reason at these scales, not at the toy sizes the local runner uses:
 - <steps or items per unit of work, and how long one unit takes on the target hardware>
 - <every time limit, and what it is counted from>
-- <number of calls, rounds or items in a real evaluation>
+- <how many calls, rounds, learners, questions there are in a real evaluation>
+A limit that is shorter than the interval at which its result is collected, a
+count that only matters at full size, or a cost that only appears over hours
+cannot be seen locally. Look for them in the code.
 
 ## The platform's own behaviour
 
@@ -47,15 +48,13 @@ Read it when a finding depends on it.
 - No calls to outside services (no Modal, no hosted platform, no model APIs). Do
   not read any `.env` file and never print a credential.
 - Python for experiments: `<exact command, with environment variables>`.
-- Local runner: `<command or reason unavailable>`. It checks <what> and
-  leaves <what> unverified.
+- The local runner pushes a submission through the task's real gate code:
+  `<exact command>`
+  It prints <what>. It does NOT reproduce: <what>.
 
 ## Already known: do not report these as new
 
-- <known issues and prior findings, if any>
-
-For each prior finding in your scope, say whether it is fixed, open or
-superseded. Cite the evidence.
+- <one line per open item the author already knows>
 
 ## What counts as a finding
 
@@ -69,15 +68,14 @@ report:
   a load) on an input the interface allows. The solver does not need to be told.
 - verifier mechanics the brief leaves out, unless a submission that follows the
   brief and the readable code in good faith would lose reward to them.
-- a difference between checks that has no effect on credit or validity.
+- a case only a submission written to trip the check would meet.
 - <for a task scored on quality> a minimal submission that follows the contract
   and passes the gate. The gate checks the interface; the quality measure
   decides the reward. Report one only if the reward it can expect is more than
   its work deserves, and say what that reward is and how you know.
 
-For a constructed case, say whether a plausible implementation could hit it
-or a deliberate shortcut could earn credit. Distinguish the risk from any
-observed use in a real trial.
+If you built a submission to demonstrate something, say how likely a reasonable
+implementation is to do the same. When unsure, give one line as a note.
 
 ## How to report (your final message)
 
