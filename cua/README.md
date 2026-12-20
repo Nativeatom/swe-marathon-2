@@ -138,7 +138,19 @@ output can only come from the tool you name and not from an `echo` appended to i
 
 ## Offline re-judging
 
-Re-grade saved trajectories from any task run with a different judge model or vote count without re-running the Explorer:
+Regrade saved evidence with a different Judge or vote count. Keep the original
+`reward-details.json` beside `cua_traces/`. If the run used a separate reward
+directory, pass `--reward-details /path/to/reward-details.json`.
+
+For each criterion, `rejudge` follows the original verdict's `artifacts_dir`.
+It matches the session and attempt under the downloaded run, so keep that
+directory structure intact. With multiple Explorer samples this replays the
+representative attempt recorded for each criterion. It does not repeat the
+vote across samples.
+
+Without a report, a single trace or the last evidence retry within one
+rollout is sufficient. Ambiguous attempts or a missing recorded attempt
+produce an infrastructure error (exit 2).
 
 ```bash
 uv run --project cua cua-verify rejudge \

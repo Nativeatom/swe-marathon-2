@@ -168,13 +168,18 @@ async def _cmd_rejudge(args: argparse.Namespace) -> int:
         max_shots=args.max_judge_shots,
         include_explorer_report=args.include_explorer_report,
     )
-    report = await rejudge_run(
-        Path(args.run_dir),
-        rubric,
-        judge,
-        params=params,
-        judge_samples=args.judge_samples,
-    )
+    try:
+        report = await rejudge_run(
+            Path(args.run_dir),
+            rubric,
+            judge,
+            params=params,
+            judge_samples=args.judge_samples,
+            reward_details=args.reward_details,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Cannot load saved CUA evidence: {exc}", file=sys.stderr)
+        return 2
     if args.unmeasured == "exclude":
         report.exclude_unmeasured(args.max_unmeasured_weight, rubric.negated_ids)
     if args.out:
@@ -358,6 +363,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rej_p.add_argument(
         "--run-dir", required=True, help="Directory containing saved cua_traces/"
+    )
+    rej_p.add_argument(
+        "--reward-details",
+        type=Path,
+        help="Original reward-details.json if stored separately from the run",
     )
     rej_p.add_argument(
         "--rubric",
