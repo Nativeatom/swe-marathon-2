@@ -13,8 +13,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow from an idea to a runna
 task, and [resources/requirement.md](resources/requirement.md) for task requirements
 and development rules.
 
-Rebuilding an application? Use the [app-clone skill](resources/skills/app-clone/SKILL.md)
-to write the brief, explore the reference and test which defects the suite catches.
+The [app-clone skill](resources/skills/app-clone/SKILL.md) guides authors in
+the `app_clone` track through writing the brief, exploring the reference and
+testing the verifier. Authors in other tracks can ask for it by name.
 
 Tasks with fixed instructions live under `tasks/static/<category>/<task>/`. The
 categories are `library_build`, `app_clone`, `ai_research`,

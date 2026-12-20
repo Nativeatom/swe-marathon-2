@@ -1,6 +1,6 @@
 ---
 name: app-clone
-description: Write or review an app reconstruction brief, explore the reference app, improve CLI, API and GUI tests, or validate reference scores.
+description: Use for the app_clone track (tasks/static/app_clone/) to write or review briefs, explore the reference, improve CLI, API and GUI tests, or validate reference scores. In other tracks, use only when explicitly requested.
 ---
 
 # Design an application reconstruction task
