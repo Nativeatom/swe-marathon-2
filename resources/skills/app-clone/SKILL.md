@@ -1,6 +1,6 @@
 ---
 name: app-clone
-description: Write or review an app reconstruction brief, explore the reference app, or improve the clone's CLI, API and GUI tests.
+description: Write or review an app reconstruction brief, explore the reference app, improve CLI, API and GUI tests, or validate reference scores.
 ---
 
 # Design an application reconstruction task
@@ -132,10 +132,35 @@ do that the suite misses? What wrong result would still earn credit?
 Exercise each new path, trace it to a check and repeat. Compare runs on
 the same build, source scope, exclusions and seeds. Try fresh inputs separately.
 
-Account for every in-scope area, including those with no checks. Stop when
-a targeted pass finds no new required effect or way to earn undeserved credit.
-Report known gaps even then. If you couldn't exercise a required workflow
-or finish the search, mark the review incomplete and give the next probe.
+Account for every in-scope area, including those with no checks. Finish the
+coverage search when a targeted pass finds no new required effect or way
+to earn undeserved credit. Report known gaps even then. If you couldn't
+exercise a required workflow or finish the search, mark the review incomplete
+and give the next probe.
+
+## Validate the reference
+
+When the reference defines correct behavior, require 1.0 on deterministic
+checks and 1.0 on CUA if the task uses both. For a single component,
+require full credit on that component. Grade the specified reference as
+the submission through the complete packaged verifier in a fresh container.
+Isolate it from any comparison app. Check that every expected case ran
+and reconcile the final reward with the published formula.
+
+Investigate every lost point. Trace it to the build, setup, check, GUI
+evidence, Judge decision or scoring code. Fix the cause and retest the
+affected cases, including valid alternatives and known defects. Never
+weaken a check to make the reference pass.
+
+Repeat the full run from clean state until full credit is reproducible
+on the same version. Record all attempts and component scores in the
+development log. For review only, use saved results. A single passing
+retry or a partial run cannot validate the suite. If blocked or still
+seeing unexplained variation, leave validation pending and name the next test.
+
+If the brief explicitly requires behavior the reference lacks, cite the
+requirement and demonstrate the difference. Keep that check and validate
+it with a conforming implementation. Until then, leave it pending.
 
 ## Report what changed
 
