@@ -4,11 +4,17 @@
 
 Derive the required outcomes, constraints and exclusions from the task
 instruction and solver-visible contracts. Flag conflicting directions.
-Before inspecting the grader code, exercise the required workflows in the reference
-app when one is provided. For broad parity, explore each in-scope feature
-area. Follow menus, shortcuts and examples into the source to find alternate paths,
-state changes and error recovery. Try those paths in the app. Private code
+Before inspecting the grader code, exercise the required workflows in the
+reference app when available. For broad parity, map each in-scope feature
+area from the app's menus, shortcuts, examples and public documentation.
+Follow those entry points into available source and upstream tests. Try
+alternate paths, state changes and error recovery in the app. Private code
 can reveal a case to try but cannot add requirements.
+
+Count workflows by the user action and observable effect. Group equivalent
+routes unless the brief requires a specific route or they can fail independently.
+For example, saving a new file and overwriting an existing one can fail
+independently even if both use the same dialog.
 
 Follow the same item through to the result a user needs. A watch page can
 show controls and the file can decode separately while the player points to
@@ -43,6 +49,7 @@ when the entire rubric passes. Group equivalent checks by ID.
   and errors. An API test can verify saved data while leaving the required
   form untested. For visual requirements, inspect the rendered element where
   the user sees it. Check for other assertions before reporting a gap.
+  [Revisit the reference](#check-for-missed-workflows) after the first pass.
 - **Decisions (T3).** For each criterion, name a plausible incorrect result
   and the evidence that would expose it. Can the Explorer obtain that evidence
   under the shared instructions, tool permissions and time budget? Check
@@ -97,3 +104,18 @@ independently. Keep labels out of the grading inputs.
 In **Findings**, compare the expected effect with what earned credit.
 Distinguish a missing check, a check you could not run and a run that
 produced insufficient evidence. Keep a small reproduction with a confirmed fix.
+
+## Check for missed workflows
+
+Return to the least tested areas and the boundaries between features. Look
+for paths you missed in the reference UI, source, upstream tests or coverage
+reports. Try each new in-scope behavior in the app, trace it to an assertion
+and challenge any new way to earn credit. A covered line can still produce
+the wrong result. Would the export check catch a valid file containing the
+wrong object?
+
+Repeat until every in-scope area is accounted for and a targeted pass
+finds no new required outcome. Report missing or ineffective checks as
+findings. If time, access or tooling stops the search, mark **QA incomplete**
+and name the next probe. State which paths you sampled and which checks
+still need a working control or a broken case.

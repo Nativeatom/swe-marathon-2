@@ -44,7 +44,11 @@ reward and any hosted verdict unchanged.
 
 1. **Scope** — Name the stage, task version, local changes and workflows.
    Count sessions and criteria reviewed and builds exercised out of those available.
-   Separate checks read from workflows exercised.
+   Before a trial, give one line per feature area. Count required workflows
+   found, exercised and checked for their effect. Separately report how many
+   challenges the grader caught out of those tried. Count a catch only if
+   the working control passed and the defect lost credit for the right reason.
+   Mark unrun challenges as untested. These counts describe the reviewed scope.
 2. **Result** — Before a trial, lead with **Instruction alignment**. Name
    any requirements the grader misses, unsupported checks, conflicts or
    valid alternatives it rejects. Say what needs fixing before upload.
