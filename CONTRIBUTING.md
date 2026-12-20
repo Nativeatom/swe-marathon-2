@@ -42,6 +42,12 @@ Identify what makes this task different and what evidence could establish succes
 A rough plausible solution approach is enough initially; an oracle or successful
 baseline can come later. Keep the ambition even when the solution is uncertain.
 
+For `app_clone` tasks, use [app-clone](resources/skills/app-clone/SKILL.md)
+to decide what the brief must state and what the solver can discover in the
+reference. When you build the suite, try a valid alternative and a plausible
+defect on the same input. Record which outcomes earned credit before and
+after you changed the check.
+
 ### Static tasks
 
 Put a fixed brief under `tasks/static/<category>/<task>/`. For one step, put
