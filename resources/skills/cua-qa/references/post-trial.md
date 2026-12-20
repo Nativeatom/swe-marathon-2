@@ -1,9 +1,9 @@
 # After a trial
 
 Match the task version, submission, trial ID, parameters and rubric. Read
-the grade, tests, generators, labeled cases, available source for both apps
-and [Oddish findings](../../../ODDISH.md#trial-evidence) from the start.
-Keep execution status, reward and QA classification separate.
+the grade, tests, generators, labeled cases and available source for both
+apps. Use prior reviews and any [Oddish findings](../../../ODDISH.md#trial-evidence)
+to choose what to probe.
 
 ## Review the evidence
 
@@ -39,9 +39,10 @@ that the recorded decision contradicts the rule for that trial.
 
 ## Exercise every runnable submission
 
-Launch the unchanged build and matching reference in isolation. Start from
-equivalent fresh state. Include full-credit runs. Report blocked builds and
-missing references. Trace review alone leaves interactive QA incomplete.
+Launch the unchanged build in isolation. For reference comparisons, start
+both apps from equivalent fresh state. If the brief specifies the expected
+behavior directly, test against it. Report blocked builds and missing
+references.
 
 If a result might belong to the reference or an earlier attempt, trace it
 back to the window, file or account that produced it. Repeat the
@@ -64,13 +65,12 @@ an untested required path where one exists.
 
 Record what each app did. If both reject an input, consult the brief before
 blaming the clone. Run the actual check when possible. Otherwise leave its
-response unverified. Preserve the original grade.
+response unverified.
 
-In **Findings**, revisit each relevant pre-trial finding for this version.
-Use its existing ID when available. Did the trial use the weakness? Did
-that use decide the reward? Cite the step or verdict for each answer and
-mark unsupported conclusions as unknown. List new findings separately.
-Connect a replay finding to the original grade only with trial evidence.
+Revisit each relevant pre-trial finding by ID when available. Did the
+submission use the weakness? Did it affect the reward? Cite the trial
+step or verdict for each answer. Leave unsupported conclusions open and
+list new findings separately.
 
 ## After a verifier change
 
