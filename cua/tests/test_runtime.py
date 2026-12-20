@@ -2237,6 +2237,36 @@ def test_invalid_scoring_fields(
     assert "save.toml" in error and field in error
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "max_turns = true",
+        "max_turns = 2.8",
+        'max_turns = "3"',
+        "description = false",
+        'levels = ["Lost", true]',
+    ],
+)
+def test_lint_checks_types_before_runtime_conversions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    """Catch authoring mistakes without changing how existing sessions load."""
+    gui = tmp_path / "tests/cua"
+    gui.mkdir(parents=True)
+    session = gui / "save.toml"
+    field = setting.split()[0]
+    config = "" if field == "levels" else setting
+    levels = setting if field == "levels" else 'levels = ["Lost", "Saved"]'
+    session.write_text(
+        f'[cua]\n{config}\n[[criterion]]\ndescription = "Save"\ntype = "rubric"\n{levels}\n'
+    )
+    assert load_rubric(session).criteria[0].description == "Save"
+    for args in ([str(tmp_path)], ["--rubric", str(session), "--params", "{}"]):
+        assert cli_main(["lint", *args, "--json"]) == 1
+        error = json.loads(capsys.readouterr().out)["errors"][0]
+        assert "save.toml" in error and field in error
+
+
 def test_integer_weight_and_false_negation(tmp_path: Path) -> None:
     """Keep integer weights and native TOML booleans valid for grading."""
     rubric = tmp_path / "save.toml"

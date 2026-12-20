@@ -2,9 +2,9 @@
 
 ## Establish what the user can do
 
-Read the brief and solver-visible contracts first. Identify the required
-outcomes, constraints and exclusions. Flag conflicting directions.
-Before reading the grader, exercise the required workflows in the reference
+Derive the required outcomes, constraints and exclusions from the task
+instruction and solver-visible contracts. Flag conflicting directions.
+Before inspecting the grader code, exercise the required workflows in the reference
 app when one is provided. For broad parity, explore each in-scope feature
 area. Follow menus, shortcuts and examples into the source to find alternate paths,
 state changes and error recovery. Try those paths in the app. Private code

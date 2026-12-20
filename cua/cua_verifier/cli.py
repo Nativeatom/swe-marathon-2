@@ -441,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
                 Path(args.rubric),
                 params,
                 context=context,
-                allow_unresolved=args.command == "lint",
+                for_lint=args.command == "lint",
             )
     except (TypeError, ValueError, OSError) as exc:
         if args.json:

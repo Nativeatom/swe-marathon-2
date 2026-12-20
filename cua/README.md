@@ -70,7 +70,11 @@ and 1 for invalid input.
 ## Writing TOML rubrics
 
 Put one Explorer session in each TOML file. Group related actions and give
-each criterion a unique ID. Pass a file or directory to `--rubric`.
+each criterion a unique ID. Use a positive integer for `max_turns` and
+strings for descriptions and grade levels. Lint checks those types before
+the runtime converts values in older rubrics.
+
+Pass a file or directory to `--rubric`.
 Configure `--reset-cmd` to restore a known state before each Explorer run.
 Starting a new session alone does not clear saved files or app data.
 
@@ -288,8 +292,20 @@ should show the new line.
 
 Use `rejudge` to test a Judge change on saved evidence. If the Explorer
 missed the action or never captured the result, run the workflow again.
-Extract the matching attempt's traces, keep the original context and
-parameters, and compare `shots_judged`. Missing images can change the selection.
+Keep the original context and parameters. Compare `shots_judged` and the
+images themselves. Missing images can change the selection.
+
+**Check retries before replay.** If several traces contain the same criterion,
+`rejudge` uses the last one in sorted path order. The original grade may have
+kept an earlier attempt. For example, a failed retest in `run_1_defect1`
+can leave the verdict from `run_1` in place.
+
+For a like-for-like comparison, work in a copy of the traces. For each
+`evidence.json`, keep only the `criterion_ids` whose original verdict in
+`reward-details.json` points to that directory via `artifacts_dir`. Verify
+each requested ID appears exactly once. Keep the timeline and images intact.
+With multiple Explorer samples, this replays the representative attempt
+for each criterion. It does not reproduce the vote across samples.
 
 For a single session without shared context or parameters, run the following
 from the repository root with the paths and model for your trial.

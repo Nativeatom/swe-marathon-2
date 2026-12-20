@@ -7,8 +7,10 @@ to choose what to probe.
 
 ## Review the evidence
 
-For central CUA, use the verdict's `artifacts_dir` to identify the graded
-attempt. Check the rendered instructions in `trajectory.json`
+For central CUA, follow each verdict's `artifacts_dir` separately. Criteria
+in one session can come from different attempts. If the verdict combines
+Explorer samples, this path identifies one representative attempt.
+Check the rendered instructions in `trajectory.json`
 and the saved rubric digest. For other graders, use their equivalent records.
 
 1. **Action.** Did the Explorer reach the required behavior? Follow
@@ -77,8 +79,8 @@ Leave unsupported conclusions open and list new findings separately.
 
 Predict which grades should change. Compare the old and new checks on the
 same saved submissions, including a working case and the reproducer.
-For a Judge-only change, [rejudge](../../../../cua/README.md#rejudge-saved-evidence)
-can reuse the trace. Compare the selected images again. A different input,
+For a Judge-only change, [match each criterion to its original attempt](../../../../cua/README.md#rejudge-saved-evidence)
+before running `rejudge`. Compare the selected images again. A different input,
 build, workflow or Explorer requires fresh interaction.
 
 Explain every unexpected gain or loss at the affected criterion, even if

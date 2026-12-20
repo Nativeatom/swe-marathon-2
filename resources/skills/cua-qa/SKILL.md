@@ -21,7 +21,9 @@ Use the current coding session for review. No separate model key is needed.
 ## During local QA
 
 Use the frozen task copy. Distinguish any reference app the solver may use
-from the private solution.
+from the private solution. Keep probes within local QA's time and access
+limits. Review saved traces without calling model APIs. List any live checks
+still needed under **Gaps**.
 
 - **Audit A** follows [pre-trial.md](references/pre-trial.md) with launch
   instructions, available source and saved results. Check every required

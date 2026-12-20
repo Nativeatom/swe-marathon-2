@@ -149,7 +149,7 @@ def _render(text: str, params: dict[str, Any] | None, source: Path | None) -> st
 
 
 def _load_session_toml(
-    path: Path, params: dict[str, Any] | None, context: str | None
+    path: Path, params: dict[str, Any] | None, context: str | None, *, for_lint: bool
 ) -> SessionSpec:
     """Load one session, prepending the already rendered shared instructions."""
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -165,6 +165,12 @@ def _load_session_toml(
     unknown_cua = set(cua_cfg.keys()) - _ALLOWED_CUA_KEYS
     if unknown_cua:
         raise ValueError(f"{path.name}: unknown keys in [cua]: {sorted(unknown_cua)}")
+    # Check the authored types before the runtime converts older rubrics.
+    if for_lint:
+        if "max_turns" in cua_cfg and type(cua_cfg["max_turns"]) is not int:
+            raise TypeError("[cua] max_turns must be an integer")
+        if not isinstance(cua_cfg.get("description", ""), str):
+            raise TypeError("[cua] description must be a string")
 
     raw_criteria = raw.get("criterion")
     if not isinstance(raw_criteria, list) or not raw_criteria:
@@ -182,7 +188,9 @@ def _load_session_toml(
             )
         cid = str(entry.get("id") or entry.get("name") or f"{session_id}_{idx}")
         raw_levels = entry.get("levels", [])
-        if not isinstance(raw_levels, list):
+        if not isinstance(raw_levels, list) or (
+            for_lint and any(not isinstance(level, str) for level in raw_levels)
+        ):
             raise TypeError(
                 f"{path.name}: criterion {cid!r} 'levels' must be a list of strings"
             )
@@ -234,7 +242,7 @@ def load_rubric(
     params: dict[str, Any] | None = None,
     *,
     context: str = "",
-    allow_unresolved: bool = False,
+    for_lint: bool = False,
 ) -> Rubric:
     """Validate and render a rubric for lint, run or rejudge.
 
@@ -242,7 +250,8 @@ def load_rubric(
         path: One session TOML file or a directory of sessions.
         params: Values for {P:name} placeholders. An explicit mapping must be complete.
         context: Shared instructions prepended to each session.
-        allow_unresolved: Let lint defer substitution if no values are available.
+        for_lint: Check TOML types before conversion and defer missing generated
+            values when no parameter mapping was supplied.
 
     Returns:
         All sessions in filename order with globally unique criterion IDs.
@@ -251,7 +260,7 @@ def load_rubric(
         ValueError: A placeholder or rubric is invalid.
         OSError: A file cannot be read.
     """
-    if params is None and not allow_unresolved:
+    if params is None and not for_lint:
         params = {}
     # A supplied context still normalizes session whitespace if it renders empty.
     context = context.strip()
@@ -259,7 +268,7 @@ def load_rubric(
     sessions = []
     for file in _rubric_files(path):
         try:
-            sessions.append(_load_session_toml(file, params, shared))
+            sessions.append(_load_session_toml(file, params, shared, for_lint=for_lint))
         except LintError:
             raise
         except (ValueError, TypeError, OverflowError) as exc:
@@ -293,7 +302,7 @@ def lint_task(task: Path, *, params: dict[str, Any] | None = None) -> Rubric:
     elif any(gui.glob("*.toml")):
         raise ValueError(f"Found rubric files in both {gui} and {sessions}")
     shared = context.read_text(encoding="utf-8") if context.exists() else ""
-    return load_rubric(sessions, params, context=shared, allow_unresolved=True)
+    return load_rubric(sessions, params, context=shared, for_lint=True)
 
 
 class StepRecord(BaseModel):
