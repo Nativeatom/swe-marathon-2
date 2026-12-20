@@ -23,17 +23,18 @@ the solver. For a brief-only request, stop here.
 
 ## Learn how people use the app
 
-Start from the brief and the specified build, even if the suite already
-looks extensive. Map the in-scope features by interface. Include areas with
-no tests and requirements that span features, such as isolation, recovery
-or latency under load. For a narrower request, name the subset. Keep probes
-in the task's ignored `experiment/`.
+When the brief asks for full parity, all externally observable behavior of
+the specified build is in scope unless explicitly excluded. If parity is
+limited to certain interfaces or features, apply that rule only there. Explore
+beyond what the brief, documentation and tests list. Keep probes in the
+task's ignored `experiment/`.
 
-1. Run the reference from clean state. Walk its menus, dialogs, shortcuts,
-   CLI options and API entry points as applicable. Try a normal operation
-   in each area. Vary the input, selection or prior state, trigger an error
-   and recover. Follow the result into another feature, a downstream tool
-   or a new session.
+1. Run the reference from clean state. Map each interface from the app
+   itself, including commands, subcommands, options, menus, shortcuts,
+   dialogs and API entry points. Exercise each capability with its defaults.
+   Vary inputs, combine options, change prior state and recover from errors.
+   Follow results across features, tools and sessions. Check requirements
+   that span features, such as isolation or latency under load.
 2. Trace those actions through source you may inspect to the code that changes
    state, renders or writes output. Then scan the production modules for
    paths you didn't encounter in the app. Work back from defaults, feature
@@ -132,7 +133,8 @@ do that the suite misses? What wrong result would still earn credit?
 Exercise each new path, trace it to a check and repeat. Compare runs on
 the same build, source scope, exclusions and seeds. Try fresh inputs separately.
 
-Account for every in-scope area, including those with no checks. Finish the
+Reconcile what you found in the app, source and upstream tests. Account
+for every in-scope capability, including those with no checks. Finish the
 coverage search when a targeted pass finds no new required effect or way
 to earn undeserved credit. Report known gaps even then. If you couldn't
 exercise a required workflow or finish the search, mark the review incomplete
