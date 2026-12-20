@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -491,6 +492,57 @@ class MultimodalJudge:
         return aggregate_verdicts(verdicts), resolved
 
 
+def _replay_evidence(
+    criterion_id: str,
+    candidates: dict[Path, SessionEvidence],
+    recorded: dict[str, str | None] | None,
+) -> SessionEvidence:
+    """Select one saved attempt for a criterion, including after a download.
+
+    Args:
+        criterion_id: Criterion being regraded.
+        candidates: Local attempt directories whose evidence lists the criterion.
+        recorded: Original verdict paths, or None for a trace-only run.
+
+    Returns:
+        Evidence for the recorded attempt, or the unique trace-only choice.
+
+    Raises:
+        ValueError: The attempt is missing or ambiguous.
+    """
+    if recorded is not None:
+        original = recorded.get(criterion_id)
+        if not original:
+            raise ValueError(f"No recorded artifacts_dir for {criterion_id!r}")
+        # Match session/attempt under the local run. Never open the recorded path.
+        key = Path(original).parts[-2:]
+        matches = [ev for path, ev in candidates.items() if path.parts[-2:] == key]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected one evidence.json for {criterion_id!r} at {original}, "
+                f"found {len(matches)}"
+            )
+        return matches[0]
+
+    if not candidates:
+        raise ValueError(f"Missing saved evidence.json for criterion {criterion_id!r}")
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+
+    # Only evidence retries within one rollout always replace the prior verdict.
+    rollout = None
+    retries: dict[int, SessionEvidence] = {}
+    for path, evidence in candidates.items():
+        match = re.fullmatch(r"(run_\d+)(?:_rerun(\d+))?", path.name)
+        if not match or rollout not in (None, path.with_name(match[1])):
+            raise ValueError(
+                f"Multiple attempts for {criterion_id!r}. Supply reward-details.json"
+            )
+        rollout = path.with_name(match[1])
+        retries[int(match[2] or 0)] = evidence
+    return retries[max(retries)]
+
+
 async def rejudge_run(
     run_dir: Path,
     rubric: Rubric,
@@ -498,36 +550,55 @@ async def rejudge_run(
     *,
     params: dict[str, Any] | None = None,
     judge_samples: int = 1,
+    reward_details: Path | None = None,
 ) -> CuaReport:
-    """Re-grade saved SessionEvidence files under `run_dir` without re-running the explorer."""
+    """Regrade one representative attempt per criterion without rerunning the Explorer.
+
+    Args:
+        run_dir: Saved run directory or its cua_traces folder.
+        rubric: Criteria and session instructions for the new grading pass.
+        judge: Judge to call with each selected attempt.
+        params: Rendered rubric parameters to store in the new report.
+        judge_samples: Maximum Judge votes per criterion on the same evidence.
+        reward_details: Original report path, defaulting to the run's reward-details.json.
+
+    Returns:
+        Fresh verdicts, with infrastructure errors for missing or ambiguous attempts.
+        Votes across multiple Explorer samples are not recomputed.
+    """
+    if reward_details is None:
+        default = run_dir / "reward-details.json"
+        if not default.exists() and run_dir.resolve().name == "cua_traces":
+            default = run_dir.resolve().parent / "reward-details.json"
+        if default.exists():
+            reward_details = default
+    recorded = None
+    if reward_details is not None:
+        original = CuaReport.model_validate_json(reward_details.read_bytes())
+        recorded = {v.criterion_id: v.artifacts_dir for v in original.verdicts}
+        if len(recorded) != len(original.verdicts):
+            raise ValueError(f"Duplicate verdicts in {reward_details}")
+
     evidences: list[SessionEvidence] = []
-    evidence_by_criterion: dict[str, SessionEvidence] = {}
+    evidence_by_criterion: dict[str, dict[Path, SessionEvidence]] = {}
     for ev_file in sorted(run_dir.rglob("evidence.json")):
-        if "-failed" in str(ev_file):
+        if re.search(r"-failed\d+$", ev_file.parent.name):
             continue
         ev = SessionEvidence.model_validate_json(ev_file.read_text(encoding="utf-8"))
         ev = ev.model_copy(update={"artifacts_dir": str(ev_file.parent)})
         evidences.append(ev)
         for cid in ev.criterion_ids:
-            evidence_by_criterion[cid] = ev
+            evidence_by_criterion.setdefault(cid, {})[ev_file.parent] = ev
 
     verdicts: list[CriterionVerdict] = []
     judge_resolved: str | None = None
     for session in rubric.sessions:
         for criterion in session.criteria:
-            ev = evidence_by_criterion.get(criterion.id)
-            if ev is None:
-                verdicts.append(
-                    CriterionVerdict(
-                        criterion_id=criterion.id,
-                        status="error",
-                        failure_source="infra_error",
-                        weight=criterion.weight,
-                        reason=f"Missing saved evidence.json for criterion {criterion.id!r} in {run_dir}",
-                    )
-                )
-                continue
+            ev = None
             try:
+                ev = _replay_evidence(
+                    criterion.id, evidence_by_criterion.get(criterion.id, {}), recorded
+                )
                 verdict, resolved = await judge.grade_criterion(
                     criterion,
                     ev,
@@ -544,7 +615,7 @@ async def rejudge_run(
                         failure_source="infra_error",
                         weight=criterion.weight,
                         reason=f"{type(exc).__name__}: {exc}",
-                        artifacts_dir=ev.artifacts_dir,
+                        artifacts_dir=ev.artifacts_dir if ev else None,
                     )
                 )
 

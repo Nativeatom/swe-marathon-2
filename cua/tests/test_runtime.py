@@ -21,6 +21,7 @@ from cua_verifier import (
     Criterion,
     CriterionVerdict,
     CuaInfraError,
+    CuaReport,
     DesktopSession,
     MultimodalJudge,
     Policy,
@@ -795,6 +796,129 @@ def test_explorer_judge_and_offline_rejudge_end_to_end(tmp_path: Path) -> None:
         assert "dialog_flow-after_confirm.png" in rejudged.verdicts[0].shots_judged
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("attempts", "recorded", "expected"),
+    [
+        (
+            ["run_1", "run_1_defect1"],
+            ["run_1", "run_1_defect1"],
+            ["run_1", "run_1_defect1"],
+        ),
+        (["run_1", "run_2", "run_3"], ["run_2", "run_1"], ["run_2", "run_1"]),
+        (["run_1"], ["run_1_defect1", "run_1"], [None, "run_1"]),
+        (["run_1", "run_1_defect1"], None, [None, None]),
+        (["run_1", "run_2"], None, [None, None]),
+        (["run_1_rerun9", "run_1_rerun10"], None, ["run_1_rerun10"] * 2),
+    ],
+)
+def test_rejudge_attempt_selection(
+    tmp_path: Path,
+    attempts: list[str],
+    recorded: list[str] | None,
+    expected: list[str | None],
+) -> None:
+    """Replay relocated attempts by criterion and never send ambiguous evidence."""
+    ids = ["save", "export"]
+    rubric = Rubric(
+        sessions=[
+            SessionSpec(
+                id="editor",
+                criteria=[Criterion(id=cid, description=cid) for cid in ids],
+            )
+        ]
+    )
+    traces = tmp_path / "cua_traces"
+    for name in [*attempts, "run_1-failed1"]:
+        folder = traces / "editor" / name
+        folder.mkdir(parents=True)
+        evidence = SessionEvidence(
+            session_id="editor", criterion_ids=ids, artifacts_dir=f"/old/editor/{name}"
+        )
+        (folder / "evidence.json").write_text(evidence.model_dump_json())
+    if recorded:
+        original = CuaReport(
+            backend="test",
+            explorer_model="stub",
+            verdicts=[
+                CriterionVerdict(
+                    criterion_id=cid,
+                    status="fail",
+                    reason="original",
+                    artifacts_dir=f"/old/editor/{name}",
+                )
+                for cid, name in zip(ids, recorded, strict=True)
+            ],
+        )
+        write_reward_outputs(original, tmp_path)
+
+    seen: dict[str, str] = {}
+
+    class RecordingJudge(MultimodalJudge):
+        async def grade_criterion(
+            self, criterion: Criterion, evidence: SessionEvidence, **_: Any
+        ) -> tuple[CriterionVerdict, str]:
+            """Record the local path and return a fresh verdict without a model call."""
+            assert evidence.artifacts_dir
+            seen[criterion.id] = str(
+                Path(evidence.artifacts_dir).relative_to(traces / "editor")
+            )
+            return CriterionVerdict(
+                criterion_id=criterion.id, status="pass", reason="new"
+            ), self.model
+
+    for root in (tmp_path, traces):
+        seen.clear()
+        report = asyncio.run(rejudge_run(root, rubric, RecordingJudge("test")))
+        assert [seen.get(cid) for cid in ids] == expected
+        assert report.has_infra_error == (None in expected)
+        for verdict, name in zip(report.verdicts, expected, strict=True):
+            assert verdict.status == ("error" if name is None else "pass")
+
+
+def test_rejudge_separate_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject stale evidence even when it has the right criterion and run number."""
+    session = tmp_path / "editor.toml"
+    session.write_text('[[criterion]]\nid = "save"\ndescription = "Save"\n')
+    folder = tmp_path / "cua_traces/other/run_1"
+    folder.mkdir(parents=True)
+    evidence = SessionEvidence(session_id="other", criterion_ids=["save"])
+    (folder / "evidence.json").write_text(evidence.model_dump_json())
+    details = tmp_path / "separate.json"
+    args = [
+        "rejudge",
+        "--run-dir",
+        str(tmp_path),
+        "--rubric",
+        str(session),
+        "--reward-details",
+        str(details),
+        "--judge-model",
+        "test",
+    ]
+    assert cli_main(args) == 2
+    assert details.name in capsys.readouterr().err
+
+    original = CuaReport(
+        backend="test",
+        explorer_model="stub",
+        verdicts=[
+            CriterionVerdict(
+                criterion_id="save",
+                status="pass",
+                reason="original",
+                artifacts_dir="/old/editor/run_1",
+            )
+        ],
+    )
+    details.write_text(original.model_dump_json())
+    assert cli_main(args) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["has_infra_error"]
+    assert "/old/editor/run_1" in result["verdicts"][0]["reason"]
 
 
 def test_transient_retry_archives_failed_attempt_and_turn_limit_errors(
