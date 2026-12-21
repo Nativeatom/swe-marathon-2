@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import re
@@ -35,6 +36,7 @@ from cua_verifier import (
     build_judge_payload,
     load_rubric,
     prune_screenshot_history,
+    recorded_judge_inputs,
     rejudge_run,
     run_cua,
     run_guarded_bash,
@@ -898,8 +900,11 @@ def test_rejudge_recorded_screenshots(
         '[[criterion]]\nid = "save"\ndescription = "Save"\n'
         '[[criterion]]\nid = "export"\ndescription = "Export"\n'
     )
+    rendered = load_rubric(rubric)
+    digest = hashlib.sha256(rendered.model_dump_json().encode()).hexdigest()[:12]
     original = CuaReport(
         backend="test",
+        provenance={"rubric_sha256": digest, "include_explorer_report": "false"},
         explorer_model="stub",
         verdicts=[
             CriterionVerdict(
@@ -941,6 +946,24 @@ def test_rejudge_recorded_screenshots(
     assert cli_main(args) == 0
     assert seen == {"save": [b"initial", b"saved"], "export": []}
 
+    # Review and inference must use the same ordered bytes, including text-only cases.
+    inputs = {
+        c.id: [x.data for x in parts if isinstance(x, BinaryImage)]
+        for c, parts in recorded_judge_inputs(tmp_path, rendered, original)
+    }
+    assert inputs == seen
+    seen.clear()
+    assert cli_main([*args, "--criterion", "export", "--criterion", "unknown"]) == 2
+    assert not seen
+    out = tmp_path / "subset.json"
+    assert cli_main([*args, "--criterion", "save", "--out", str(out)]) == 0
+    assert seen == {"save": inputs["save"]}
+    result = CuaReport.model_validate_json(out.read_bytes())
+    assert [v.criterion_id for v in result.verdicts] == ["save"]
+    assert result.provenance["rubric_sha256"] == digest
+    assert json.loads(result.provenance["criterion_ids"]) == ["save"]
+    assert result.reward == 1.0
+
     # Explicit selection experiments may sample different frames from the same attempt.
     assert cli_main([*args, "--max-judge-shots", "1"]) == 0
     assert seen == {"save": [b"saved"], "export": [b"saved"]}
@@ -950,6 +973,10 @@ def test_rejudge_recorded_screenshots(
     del legacy["verdicts"][0]["shots_judged"]
     details = tmp_path / "reward-details.json"
     details.write_text(json.dumps(legacy))
+    with pytest.raises(ValueError, match="No recorded Judge input"):
+        list(
+            recorded_judge_inputs(tmp_path, rendered, CuaReport.model_validate(legacy))
+        )
     assert cli_main(args) == 0
     assert seen == {"save": [b"initial", b"extra", b"saved"], "export": []}
     details.write_text(original.model_dump_json())
@@ -966,6 +993,24 @@ def test_rejudge_recorded_screenshots(
     seen.clear()
     assert cli_main(args) == 2
     assert seen == {"export": []}
+
+
+def test_recorded_inputs_require_provenance(tmp_path: Path) -> None:
+    """Don't silently invent a rubric, selection or Explorer setting for review."""
+    path = tmp_path / "editor.toml"
+    path.write_text('[[criterion]]\nid = "save"\ndescription = "Save"\n')
+    rubric = load_rubric(path)
+    report = CuaReport(backend="test", explorer_model="test", verdicts=[])
+    with pytest.raises(ValueError, match="rubric"):
+        list(recorded_judge_inputs(tmp_path, rubric, report))
+    report.provenance["rubric_sha256"] = hashlib.sha256(
+        rubric.model_dump_json().encode()
+    ).hexdigest()[:12]
+    with pytest.raises(ValueError, match="include_explorer_report"):
+        list(recorded_judge_inputs(tmp_path, rubric, report))
+    report.provenance["include_explorer_report"] = "false"
+    with pytest.raises(ValueError, match="at least one"):
+        list(recorded_judge_inputs(tmp_path, rubric, report, criterion_ids=set()))
 
 
 def test_recorded_shots_stay_in_attempt(tmp_path: Path) -> None:

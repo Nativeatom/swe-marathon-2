@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -570,6 +571,101 @@ def _recorded_shots(attempt: Path, names: list[str]) -> list[Path]:
     return shots
 
 
+def _selected_ids(rubric: Rubric, criterion_ids: set[str] | None) -> set[str]:
+    """Check the complete selection before inference, including unknown IDs."""
+    available = {c.id for c in rubric.criteria}
+    if criterion_ids is None:
+        return available
+    if not criterion_ids:
+        raise ValueError("Select at least one criterion")
+    if unknown := criterion_ids - available:
+        raise ValueError(f"Unknown criterion IDs: {sorted(unknown)}")
+    return criterion_ids
+
+
+def _saved_evidence(
+    run_dir: Path,
+) -> tuple[list[SessionEvidence], dict[str, dict[Path, SessionEvidence]]]:
+    """Index downloaded attempts by criterion without reading screenshot bytes."""
+    evidences: list[SessionEvidence] = []
+    evidence_by_criterion: dict[str, dict[Path, SessionEvidence]] = {}
+    for ev_file in sorted(run_dir.rglob("evidence.json")):
+        if re.search(r"-failed\d+$", ev_file.parent.name):
+            continue
+        ev = SessionEvidence.model_validate_json(ev_file.read_text(encoding="utf-8"))
+        ev = ev.model_copy(update={"artifacts_dir": str(ev_file.parent)})
+        evidences.append(ev)
+        for cid in ev.criterion_ids:
+            evidence_by_criterion.setdefault(cid, {})[ev_file.parent] = ev
+
+    return evidences, evidence_by_criterion
+
+
+def _original_verdicts(report: CuaReport) -> dict[str, CriterionVerdict]:
+    """Index the original report, rejecting ambiguous criterion identities."""
+    recorded = {v.criterion_id: v for v in report.verdicts}
+    if len(recorded) != len(report.verdicts):
+        raise ValueError("Duplicate verdicts in the original report")
+    return recorded
+
+
+def recorded_judge_inputs(
+    run_dir: Path,
+    rubric: Rubric,
+    report: CuaReport,
+    *,
+    criterion_ids: set[str] | None = None,
+) -> Iterator[tuple[Criterion, list[Any]]]:
+    """Reconstruct recorded Judge inputs for review without running a model.
+
+    Args:
+        run_dir: Local run or extracted cua_traces directory.
+        rubric: Full original rubric rendered with the recorded parameters.
+        report: Original reward-details.json parsed as a CuaReport.
+        criterion_ids: IDs to review, or all criteria when omitted.
+
+    Yields:
+        Each criterion and its ordered text and image payload in rubric order.
+
+    Raises:
+        ValueError: The rubric changed or replay would have to guess an input.
+        OSError: A saved artifact could not be read.
+    """
+    digest = hashlib.sha256(rubric.model_dump_json().encode()).hexdigest()[:12]
+    if report.provenance.get("rubric_sha256") != digest:
+        raise ValueError("Recorded rubric does not match the rendered rubric")
+    flag = report.provenance.get("include_explorer_report")
+    if flag not in {"true", "false"}:
+        raise ValueError("Missing or invalid include_explorer_report setting")
+    selected = _selected_ids(rubric, criterion_ids)
+    recorded = _original_verdicts(report)
+    _, attempts = _saved_evidence(run_dir)
+    for session in rubric.sessions:
+        for criterion in session.criteria:
+            if criterion.id not in selected:
+                continue
+            cid = criterion.id
+            evidence = _replay_evidence(cid, attempts.get(cid, {}), recorded)
+            verdict = recorded[cid]
+            if (
+                verdict.status == "error"
+                or "shots_judged" not in verdict.model_fields_set
+            ):
+                raise ValueError(f"No recorded Judge input for {cid!r}")
+            assert evidence.artifacts_dir is not None
+            shots = _recorded_shots(Path(evidence.artifacts_dir), verdict.shots_judged)
+            yield (
+                criterion,
+                build_judge_payload(
+                    criterion,
+                    evidence,
+                    shots,
+                    rubric_description=session.description,
+                    include_explorer_report=flag == "true",
+                ),
+            )
+
+
 async def rejudge_run(
     run_dir: Path,
     rubric: Rubric,
@@ -579,6 +675,7 @@ async def rejudge_run(
     judge_samples: int = 1,
     reward_details: Path | None = None,
     reselect_shots: bool = False,
+    criterion_ids: set[str] | None = None,
 ) -> CuaReport:
     """Regrade one representative attempt per criterion without rerunning the Explorer.
 
@@ -591,11 +688,13 @@ async def rejudge_run(
         reward_details: Original report path, defaulting to the run's reward-details.json.
         reselect_shots: Apply the Judge's current screenshot budget instead of
             replaying the recorded selection. Does not change attempt selection.
+        criterion_ids: Restrict calls and the reward to these IDs, in rubric order.
 
     Returns:
         Fresh verdicts, with infrastructure errors for missing or ambiguous attempts.
         Votes across multiple Explorer samples are not recomputed.
     """
+    selected = _selected_ids(rubric, criterion_ids)
     if reward_details is None:
         default = run_dir / "reward-details.json"
         if not default.exists() and run_dir.resolve().name == "cua_traces":
@@ -605,25 +704,19 @@ async def rejudge_run(
     recorded = None
     if reward_details is not None:
         original = CuaReport.model_validate_json(reward_details.read_bytes())
-        recorded = {v.criterion_id: v for v in original.verdicts}
-        if len(recorded) != len(original.verdicts):
-            raise ValueError(f"Duplicate verdicts in {reward_details}")
+        recorded = _original_verdicts(original)
 
-    evidences: list[SessionEvidence] = []
-    evidence_by_criterion: dict[str, dict[Path, SessionEvidence]] = {}
-    for ev_file in sorted(run_dir.rglob("evidence.json")):
-        if re.search(r"-failed\d+$", ev_file.parent.name):
-            continue
-        ev = SessionEvidence.model_validate_json(ev_file.read_text(encoding="utf-8"))
-        ev = ev.model_copy(update={"artifacts_dir": str(ev_file.parent)})
-        evidences.append(ev)
-        for cid in ev.criterion_ids:
-            evidence_by_criterion.setdefault(cid, {})[ev_file.parent] = ev
-
+    evidences, evidence_by_criterion = _saved_evidence(run_dir)
+    if criterion_ids is not None:
+        evidences = [
+            ev for ev in evidences if criterion_ids.intersection(ev.criterion_ids)
+        ]
     verdicts: list[CriterionVerdict] = []
     judge_resolved: str | None = None
     for session in rubric.sessions:
         for criterion in session.criteria:
+            if criterion.id not in selected:
+                continue
             ev = None
             try:
                 ev = _replay_evidence(
@@ -673,6 +766,11 @@ async def rejudge_run(
             "judge_schema_sha256": judge.schema_sha256,
             "include_explorer_report": str(judge.include_explorer_report).lower(),
             "judge_samples": str(judge_samples),
+            **(
+                {"criterion_ids": json.dumps(sorted(selected))}
+                if criterion_ids is not None
+                else {}
+            ),
         },
         params=params or {},
         verdicts=verdicts,

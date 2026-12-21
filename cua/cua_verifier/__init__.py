@@ -19,6 +19,7 @@ from cua_verifier.judge import (
     aggregate_verdicts,
     build_judge_payload,
     majority_decided,
+    recorded_judge_inputs,
     rejudge_run,
     select_shots_for_criterion,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "load_rubric",
     "majority_decided",
     "prune_screenshot_history",
+    "recorded_judge_inputs",
     "rejudge_run",
     "run_cua",
     "run_guarded_bash",

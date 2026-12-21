@@ -174,6 +174,7 @@ async def _cmd_rejudge(
             judge_samples=args.judge_samples,
             reward_details=args.reward_details,
             reselect_shots=args.max_judge_shots is not None,
+            criterion_ids=set(args.criterion) if args.criterion else None,
         )
     except (OSError, ValueError) as exc:
         print(f"Cannot load saved CUA evidence: {exc}", file=sys.stderr)
@@ -363,6 +364,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rej_p.add_argument(
         "--run-dir", required=True, help="Directory containing saved cua_traces/"
+    )
+    rej_p.add_argument(
+        "--criterion",
+        action="append",
+        metavar="ID",
+        help="Only grade this criterion (repeatable). The reward covers selected criteria only.",
     )
     rej_p.add_argument(
         "--reward-details",

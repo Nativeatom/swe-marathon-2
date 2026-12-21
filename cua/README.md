@@ -304,6 +304,11 @@ produces an infrastructure error (exit 2). With multiple Explorer samples,
 replay uses the representative attempt for each criterion and skips voting
 across attempts.
 
+To check just two criteria, add `--criterion save --criterion export` using
+IDs from your rubric. Unknown IDs stop the run before inference. The new
+reward covers only the selected criteria. Sessions can still contain shared
+actions. Keep the full rubric so its digest stays comparable.
+
 Without a report, replay requires a single attempt or the last evidence
 retry within one rollout. If no screenshot list was recorded, the Judge
 selects up to 16 frames from the trace. To test a different selection,
@@ -320,6 +325,30 @@ uv run --project cua --frozen cua-verify rejudge \
   --judge-model anthropic:claude-opus-4-6 \
   --judge-samples 3 --out rejudged.json
 ```
+
+### Inspect the recorded input without a model
+
+Use the saved report and the original rendered rubric to inspect the text
+and images in Judge order. This example assumes a session directory and a
+shared context file.
+
+```python
+from cua_verifier import CuaReport, load_rubric, recorded_judge_inputs
+
+report = CuaReport.model_validate_json((run / "reward-details.json").read_bytes())
+rubric = load_rubric(
+    gui / "sessions", report.params, context=(gui / "context.md").read_text()
+)
+for criterion, parts in recorded_judge_inputs(
+    run, rubric, report, criterion_ids={"save"}
+):
+    print(criterion.id, len(parts))
+```
+
+Here `run` and `gui` are paths to the extracted run and the task's `tests/cua`.
+Review requires the recorded rubric digest, Explorer report setting and
+screenshot selection. It cannot detect replacement of a file under the same
+name. Save a digest of the reviewed inputs when binding a label to them.
 
 ## Development
 
