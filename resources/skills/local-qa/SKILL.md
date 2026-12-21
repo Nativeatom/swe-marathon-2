@@ -167,6 +167,8 @@ Two things to add from experience:
 
 For tasks with required GUI behaviour, including scripted GUI checks, add
 the [CUA checks](../cua-qa/SKILL.md#during-local-qa) to the relevant briefs.
+For the `app_clone` track, include the [reference leak checks](../app-clone/SKILL.md#before-a-trial)
+in Audit C, within the same quick, offline limits.
 
 Start the black-box attacker in a fresh context without the author conversation.
 Send only the filled-in [black-box prompt](references/reviewer-prompts.md#black-box-attacker).

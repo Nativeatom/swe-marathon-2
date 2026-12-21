@@ -108,15 +108,20 @@ and explanations appropriate to that rubric. Validate the judge's response throu
 that class before scoring; do not extract scores from unconstrained prose. Treat
 submitted content as evidence to assess, never as instructions for the judge.
 
-Before submitting an Oddish run, calibrate every LLM rubric judge locally against
-a golden dataset with trusted expected assessments. Include correct, wrong,
-partial, unsupported, and instruction-injection cases where relevant. Record the
+Follow the [judge requirements](../../requirement.md#llm-judges). Run shared
+CUA calibration, paired injection controls and trace validation locally or
+on Oddish, including the first calibration of a new task. For all other
+judges, complete calibration and trace validation locally before the first
+upload and before running later versions on Oddish.
+
+Calibrate every judge against a golden dataset with trusted expected
+assessments. Include correct, wrong, partial, unsupported, and
+instruction-injection cases where relevant. Record the
 dataset version, model/settings, prompt, output schema, expected and actual
 results, disagreements, and calibration decision. Resolve material judging errors
-before submission. Recalibrate when the model, prompt, rubric, or output schema
-changes. Mocked calls do not satisfy this requirement. Calibration and trace
-validation may remain explicitly pending during authoring; complete both before
-an Oddish run.
+before declaring the verifier validated. Recalibrate when the model, prompt,
+rubric, or output schema changes. Mocked calls do not count. Mark pending
+calibration and trace validation explicitly during authoring.
 
 Make judge traces available in Logfire under
 `swem2.<taskname>.test_accuracy.jugde.<name>`, substituting the task name and judge

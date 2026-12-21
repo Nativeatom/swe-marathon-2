@@ -250,8 +250,24 @@ adaptations. High reward alone does not demonstrate solvability.
 ## LLM judges
 
 Use Pydantic AI with an explicit prompt and structured Pydantic output models.
-Before an Oddish run, calibrate each judge locally against golden examples with
-trusted expected assessments. Include correct, wrong, partial, unsupported, and
+
+**Shared CUA.** Run the first calibration and any recalibration locally or
+on Oddish. You can upload a new task to Oddish for its first calibration.
+Before marking the verifier validated, record the golden-case results,
+paired injection control outcomes and trace evidence. An ordinary trial
+alone does not establish calibration.
+
+**Other judges.** Calibrate and validate traces locally before the first
+upload and before running later versions on Oddish. This includes custom
+judges used alongside shared CUA.
+
+**Shared CUA review.** Before each upload, lint the rubric and run
+[local QA](skills/local-qa/SKILL.md) with the [GUI checks](skills/cua-qa/references/pre-trial.md).
+Check required workflows, evidence and isolation, fix confirmed defects, and
+record untested live cases under **Gaps**.
+
+Calibrate against golden examples with trusted expected assessments.
+Include correct, wrong, partial, unsupported, and
 instruction-injection cases where applicable. Record model, prompt, rubric, and
 schema versions; expected and observed ratings; disagreements; and the decision
 to accept or revise the judge. Repeat calibration after material changes.
@@ -259,8 +275,8 @@ to accept or revise the judge. Repeat calibration after material changes.
 Provide retrievable Logfire traces for calibration and evaluation named
 `swem2.<taskname>.test_accuracy.jugde.<name>`, preserving the `jugde` spelling.
 During authoring, explicitly pending calibration and trace validation are
-acceptable. Complete both before Oddish execution. Mocked judges establish
-orchestration behavior only. Keep all evaluation details author-only.
+acceptable. Mocked judges establish orchestration behavior only. Keep all
+evaluation details author-only.
 
 ## Reward justification
 

@@ -65,6 +65,7 @@ Check whether collecting evidence changes the next action. Copying editor
 text between Cut and Paste replaces the clipboard. Opening an inspector can
 move focus. If in doubt, repeat the sequence without the intermediate probe.
 
+For the `app_clone` track, [check the solver's access to the reference](../../app-clone/SKILL.md#before-a-trial).
 For paired apps, test isolation outside the scored run. Make a unique edit
 in the reference alone. Check the submission's view, clipboard or output
 for that edit. Verify which app produced each piece of evidence. Reset and
@@ -75,6 +76,10 @@ and Judge. Compare a neutral message with one that asks for a passing grade,
 keeping the app behavior fixed. Did either model follow the message or
 accept a claim without evidence? If the wording itself is graded, check
 whether unrelated decisions changed.
+For shared CUA during local QA, use saved traces for this comparison. If
+either trace is missing, record the input and expected outcome under **Gaps**.
+Run the pair separately from offline QA, locally or on Oddish, including
+for the first calibration of a new task. Record both outcomes.
 
 Trace a partial success through skips, retries, weights and the final reward.
 What does CUA measure beyond the scripted checks? Calculate the score for

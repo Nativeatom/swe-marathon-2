@@ -5,7 +5,18 @@ the grade, tests, generators, labeled cases and available source for both
 apps. Use prior reviews and any [Oddish findings](../../../ODDISH.md#trial-evidence)
 to choose what to probe.
 
+For the `app_clone` track, [review the solver's use of the reference](../../app-clone/SKILL.md#after-a-trial).
+Use the solver's own trajectory for this check. The Explorer's actions
+belong to grading.
+
 ## Review the evidence
+
+For shared CUA, revisit the calibration items under **Gaps**. Check the
+[calibration record](../../../requirement.md#llm-judges) for the current
+rubric and model. Cite the expected and observed golden-case results, both
+injection control outcomes and the verified traces. If any are missing,
+keep calibration pending and complete the checks locally or on Oddish
+before marking the verifier validated. A trial score alone cannot close a gap.
 
 For central CUA, follow each verdict's `artifacts_dir` separately. Criteria
 in one session can come from different attempts. If the verdict combines
