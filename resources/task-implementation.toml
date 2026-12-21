@@ -205,6 +205,7 @@ required. Required call paths need evidence beyond names or source keywords. Sem
 judges need explicit rubrics, live calibration, injection tests, and per-item evidence. FAIL
 if assertions, proxies, or uncalibrated judgments cannot establish the claimed outcome. No
 universal test-line limit or UI score blend applies.
+For shared CUA, apply the maintainer exception in llm_judge_contract.
 """
 
 [[criteria]]
@@ -215,7 +216,7 @@ Calibrated LLM rubric judges, including accuracy judges, are acceptable. For tas
 NOT_APPLICABLE. Otherwise require every judge to use Pydantic AI, a clear prompt defining
 its dimension, evidence and rating criteria, and a Pydantic output class that validates
 structured ratings, evidence, and explanations before scoring. Before an Oddish run,
-every judge must be calibrated locally against a golden dataset with trusted expected
+calibrate every judge except shared CUA locally against a golden dataset with trusted expected
 assessments. Record versions, expected/actual results, disagreements, and the calibration
 decision; resolve material errors and recalibrate after model, prompt, rubric, or schema
 changes. Mocked calls do not count. Require retrievable Logfire traces for calibration and
@@ -225,9 +226,13 @@ explicitly pending, or for one supported by completed validation evidence. Disti
 states; a provisional authoring pass does not establish readiness for an Oddish run. FAIL
 for unstructured output, another judge framework, or a claim of readiness without the
 required calibration and traces. If the local reviewer cannot access evidence, identify
-that gap rather than claiming success or inferring that a run failed. Before an Oddish run,
-missing calibration or trace validation must be resolved. Keep evaluation details out of
-candidate-visible files.
+that gap rather than claiming success or inferring that a run failed. Keep evaluation
+details out of candidate-visible files.
+
+For shared CUA, maintainers are responsible for live calibration, paired injection
+tests and trace validation. Record pending checks as gaps without failing a task solely
+on that basis. Still assess the rubric, available evidence and isolation. All other judges,
+including those alongside shared CUA, require calibration and trace validation before Oddish.
 """
 
 [[criteria]]

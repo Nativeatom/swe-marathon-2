@@ -45,8 +45,9 @@ A screenshot of three tabs alone cannot prove the shortcut works.
 | After a trial | Ask for [cua-qa on the graded build](#review-a-trial), even if it earned full credit. | Which decisions the evidence supports and what to retest. |
 
 Skills are instructions for your coding agent. They use the current session.
-`run` and `rejudge` call models and require configured credentials. Before
-Oddish execution, [calibrate the Judge and verify tracing](../resources/requirement.md#llm-judges).
+`run` and `rejudge` call models and require configured credentials.
+[Shared CUA calibration](../resources/requirement.md#llm-judges) is a maintainer
+responsibility. Authors need no personal model key for local QA.
 
 ## Lint a rubric
 

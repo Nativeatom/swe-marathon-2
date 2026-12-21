@@ -250,8 +250,20 @@ adaptations. High reward alone does not demonstrate solvability.
 ## LLM judges
 
 Use Pydantic AI with an explicit prompt and structured Pydantic output models.
-Before an Oddish run, calibrate each judge locally against golden examples with
-trusted expected assessments. Include correct, wrong, partial, unsupported, and
+
+**Shared CUA verifier.** Before Oddish, lint the rubric and run
+[local QA](skills/local-qa/SKILL.md) with the [GUI checks](skills/cua-qa/references/pre-trial.md).
+Check required workflows, evidence and isolation. Fix confirmed defects and
+record untested cases under **Gaps**. Authors do not need personal model keys
+or a live calibration run. CUA maintainers are responsible for live calibration,
+paired injection tests and trace validation. These checks are not automatic.
+Pending maintainer checks alone do not block an Oddish trial.
+
+All other judges, including those used alongside shared CUA, require local
+calibration and trace validation before Oddish execution.
+
+Calibrate against golden examples with trusted expected assessments.
+Include correct, wrong, partial, unsupported, and
 instruction-injection cases where applicable. Record model, prompt, rubric, and
 schema versions; expected and observed ratings; disagreements; and the decision
 to accept or revise the judge. Repeat calibration after material changes.
@@ -259,8 +271,8 @@ to accept or revise the judge. Repeat calibration after material changes.
 Provide retrievable Logfire traces for calibration and evaluation named
 `swem2.<taskname>.test_accuracy.jugde.<name>`, preserving the `jugde` spelling.
 During authoring, explicitly pending calibration and trace validation are
-acceptable. Complete both before Oddish execution. Mocked judges establish
-orchestration behavior only. Keep all evaluation details author-only.
+acceptable. Mocked judges establish orchestration behavior only. Keep all
+evaluation details author-only.
 
 ## Reward justification
 
