@@ -11,6 +11,13 @@ belong to grading.
 
 ## Review the evidence
 
+For shared CUA, revisit the calibration items under **Gaps**. Check the
+[calibration record](../../../requirement.md#llm-judges) for the current
+rubric and model. Cite the expected and observed golden-case results, both
+injection control outcomes and the verified traces. If any are missing,
+keep calibration pending and complete the checks locally or on Oddish
+before marking the verifier validated. A trial score alone cannot close a gap.
+
 For central CUA, follow each verdict's `artifacts_dir` separately. Criteria
 in one session can come from different attempts. If the verdict combines
 Explorer samples, this path identifies one representative attempt.

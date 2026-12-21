@@ -35,4 +35,4 @@ unaffected instead of filling in inapplicable results.
 - [ ] The task README includes a dated development-log entry for this work.
 - [ ] The task README explains difficulty, solution approach, reward, expected answers, and hackability, with evidence gaps stated.
 - [ ] Evaluations use fresh separate containers and only declared submission artifacts.
-- [ ] Judge calibration and trace validation are complete or marked pending during authoring. The first upload requires local validation of every judge. Only shared CUA can use hosted calibration once the task exists on Oddish.
+- [ ] Judge calibration and trace validation are complete or marked pending during authoring. Shared CUA allows local or Oddish calibration from the first run. Other judges require local validation.

@@ -24,9 +24,9 @@ Use the frozen task copy. Distinguish any reference app the solver may use
 from the private solution. Keep probes within local QA's time and access
 limits. Review saved traces without calling model APIs. List any live checks
 still needed under **Gaps**. Run [calibration](../../requirement.md#llm-judges)
-separately. If the task does not yet exist on Oddish, complete all calibration
-locally before the first upload. For an existing task, run shared CUA
-calibration locally or on Oddish.
+separately. Run the first shared CUA calibration and any recalibration
+locally or on Oddish. A new task can be uploaded for calibration. Keep each
+gap open until you can cite the result.
 
 - **Audit A** follows [pre-trial.md](references/pre-trial.md) with launch
   instructions, available source and saved results. Check every required

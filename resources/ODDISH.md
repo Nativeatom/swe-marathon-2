@@ -45,14 +45,14 @@ shows the command and the required local inputs.
 
 ## Trial evidence
 
-If the task does not yet exist on Oddish, complete all
-[judge calibration and trace validation](requirement.md#llm-judges) locally
-before the first upload. For existing tasks, only shared CUA can use Oddish
-for these checks.
+Run [shared CUA calibration and trace validation](requirement.md#llm-judges)
+locally or on Oddish. For a new task, you can upload it for its first
+calibration. Record the calibration results separately from ordinary trial
+scores. Other judges require local calibration and trace validation.
 
 Check that the installed service supports the package's task layout and
-verifier configuration. A rejected
-package or failed infrastructure setup is not an agent result.
+verifier configuration. A rejected package or failed infrastructure setup
+is not an agent result.
 
 When hosted QA is enabled, Oddish audits the task version and carries those
 findings into its review of eligible agent trials. See `references/qa-contract.md`

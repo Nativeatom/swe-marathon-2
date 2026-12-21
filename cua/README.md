@@ -48,11 +48,11 @@ Local QA uses the current coding session and saved traces. Run live
 [calibration](../resources/requirement.md#llm-judges) separately.
 `run` and `rejudge` call models and require configured credentials.
 
-If the task does not yet exist on Oddish, complete all calibration locally
-before the first upload, including paired injection controls and trace
-validation. Once the task exists on Oddish, you can run these shared CUA
-checks locally or on Oddish. Custom judges still require local calibration
-and trace validation before Oddish execution.
+Run the first shared CUA calibration locally or on Oddish. For a new task,
+you can upload it first and calibrate it on Oddish. Record the golden-case
+results, paired injection controls and trace evidence before marking the
+verifier validated. The same options apply to recalibration. Custom judges
+still require local calibration and trace validation.
 
 ## Lint a rubric
 
