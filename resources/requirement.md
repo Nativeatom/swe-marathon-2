@@ -251,16 +251,16 @@ adaptations. High reward alone does not demonstrate solvability.
 
 Use Pydantic AI with an explicit prompt and structured Pydantic output models.
 
-**Shared CUA verifier.** Before Oddish, lint the rubric and run
+**Shared CUA verifier.** Before uploading, lint the rubric and run
 [local QA](skills/local-qa/SKILL.md) with the [GUI checks](skills/cua-qa/references/pre-trial.md).
-Check required workflows, evidence and isolation. Fix confirmed defects and
-record untested cases under **Gaps**. Authors do not need personal model keys
-or a live calibration run. CUA maintainers are responsible for live calibration,
-paired injection tests and trace validation. These checks are not automatic.
-Pending maintainer checks alone do not block an Oddish trial.
+Check required workflows, evidence and isolation, fix confirmed defects, and
+record untested live cases under **Gaps**. Authors do not need a personal local
+API key before Oddish; live calibration, paired injection controls, and trace
+validation for shared CUA can run on Oddish (or locally when credentials are
+configured). Pending local live checks alone do not block an Oddish run.
 
-All other judges, including those used alongside shared CUA, require local
-calibration and trace validation before Oddish execution.
+All other judges, including custom judges used alongside shared CUA, require
+local calibration and trace validation before Oddish execution.
 
 Calibrate against golden examples with trusted expected assessments.
 Include correct, wrong, partial, unsupported, and

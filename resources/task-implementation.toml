@@ -205,7 +205,7 @@ required. Required call paths need evidence beyond names or source keywords. Sem
 judges need explicit rubrics, live calibration, injection tests, and per-item evidence. FAIL
 if assertions, proxies, or uncalibrated judgments cannot establish the claimed outcome. No
 universal test-line limit or UI score blend applies.
-For shared CUA, apply the maintainer exception in llm_judge_contract.
+For shared CUA, follow the Oddish-run exception in llm_judge_contract.
 """
 
 [[criteria]]
@@ -229,10 +229,12 @@ required calibration and traces. If the local reviewer cannot access evidence, i
 that gap rather than claiming success or inferring that a run failed. Keep evaluation
 details out of candidate-visible files.
 
-For shared CUA, maintainers are responsible for live calibration, paired injection
-tests and trace validation. Record pending checks as gaps without failing a task solely
-on that basis. Still assess the rubric, available evidence and isolation. All other judges,
-including those alongside shared CUA, require calibration and trace validation before Oddish.
+For shared CUA, authors do not need a personal local API key before uploading:
+live calibration, paired injection controls, and trace validation can run on Oddish
+(or locally when credentials are configured). Record pending live checks as gaps
+without failing a task solely for lacking local live runs before Oddish. Still assess
+the rubric, available evidence and isolation. All other judges, including custom
+judges used alongside shared CUA, require local calibration and trace validation before Oddish.
 """
 
 [[criteria]]

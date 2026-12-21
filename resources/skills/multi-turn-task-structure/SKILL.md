@@ -172,9 +172,9 @@ correctness. Until then, mark oracle validation pending in the author README.
 
 Separate verification dimensions before implementing checks. For LLM assessment,
 follow the [judge contract](../declarative-task-design/SKILL.md#llm-rubric-judges):
-Pydantic AI, explicit prompts and output classes, and retrievable Logfire traces.
-Local calibration before Oddish applies to all judges except
-[shared CUA](../../requirement.md#llm-judges). Use
+Pydantic AI, explicit prompts and output classes, golden-data calibration
+(on Oddish or locally for [shared CUA](../../requirement.md#llm-judges); locally
+before Oddish for other judges), and retrievable Logfire traces. Use
 [function contracts](../funtional-programmer/SKILL.md) for the implementation.
 
 ## Evaluation boundary

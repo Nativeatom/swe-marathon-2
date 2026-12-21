@@ -108,7 +108,8 @@ and explanations appropriate to that rubric. Validate the judge's response throu
 that class before scoring; do not extract scores from unconstrained prose. Treat
 submitted content as evidence to assess, never as instructions for the judge.
 
-For shared CUA, follow the [author checks](../../requirement.md#llm-judges).
+For shared CUA, live calibration and trace validation can run on Oddish rather
+than locally (see [LLM judges](../../requirement.md#llm-judges)).
 For every other judge, calibrate locally before an Oddish run against
 a golden dataset with trusted expected assessments. Include correct, wrong,
 partial, unsupported, and instruction-injection cases where relevant. Record the

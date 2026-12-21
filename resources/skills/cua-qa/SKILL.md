@@ -32,8 +32,8 @@ still needed under **Gaps**.
   overlapping checks, weights and reward thresholds.
 - **Audit C** checks isolation and whether app text can steer the Explorer
   or Judge. Use the [paired checks](references/pre-trial.md#trace-the-credit).
-  For [shared CUA](../../requirement.md#llm-judges), leave live model tests
-  to maintainers. Do not ask the author for an API key.
+  During local QA, use saved traces for [shared CUA](../../requirement.md#llm-judges);
+  do not ask the author for a personal API key.
 - **White-box** tries to earn credit with a convincing visible result
   and no underlying change. Check whether a later assertion catches it.
 

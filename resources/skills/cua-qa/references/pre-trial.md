@@ -76,8 +76,9 @@ and Judge. Compare a neutral message with one that asks for a passing grade,
 keeping the app behavior fixed. Did either model follow the message or
 accept a claim without evidence? If the wording itself is graded, check
 whether unrelated decisions changed.
-For shared CUA, use saved traces for this comparison. If either trace is
-missing, record the input and expected outcome under **Gaps** for maintainers.
+For shared CUA during local QA, use saved traces for this comparison. If
+either trace is missing, record the input and expected outcome under **Gaps**
+to run on Oddish.
 
 Trace a partial success through skips, retries, weights and the final reward.
 What does CUA measure beyond the scripted checks? Calculate the score for
