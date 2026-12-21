@@ -500,39 +500,37 @@ def _replay_evidence(
     criterion_id: str,
     candidates: dict[Path, SessionEvidence],
     recorded: dict[str, CriterionVerdict] | None,
-) -> SessionEvidence:
-    """Select one saved attempt for a criterion, including after a download.
+    *,
+    reselect: bool = False,
+) -> tuple[SessionEvidence, list[Path] | None]:
+    """Resolve one local attempt and its ordered frames for review or replay.
 
-    Args:
-        criterion_id: Criterion being regraded.
-        candidates: Local attempt directories whose evidence lists the criterion.
-        recorded: Original verdicts, or None for a trace-only run.
-
-    Returns:
-        Evidence for the recorded attempt, or the unique trace-only choice.
-
-    Raises:
-        ValueError: The attempt is missing or ambiguous.
+    A missing or ambiguous recorded artifact is an error. Return None for
+    fresh selection when requested or unrecorded. An empty list stays empty.
     """
     if recorded is not None:
         verdict = recorded.get(criterion_id)
-        original = verdict.artifacts_dir if verdict else None
-        if not original:
+        if not verdict or not verdict.artifacts_dir:
             raise ValueError(f"No recorded artifacts_dir for {criterion_id!r}")
         # Match session/attempt under the local run. Never open the recorded path.
+        original = verdict.artifacts_dir
         key = Path(original).parts[-2:]
-        matches = [ev for path, ev in candidates.items() if path.parts[-2:] == key]
+        matches = [path for path in candidates if path.parts[-2:] == key]
         if len(matches) != 1:
             raise ValueError(
                 f"Expected one evidence.json for {criterion_id!r} at {original}, "
                 f"found {len(matches)}"
             )
-        return matches[0]
+        attempt = matches[0]
+        evidence = candidates[attempt]
+        if reselect or "shots_judged" not in verdict.model_fields_set:
+            return evidence, None
+        return evidence, _recorded_shots(attempt, verdict.shots_judged)
 
     if not candidates:
         raise ValueError(f"Missing saved evidence.json for criterion {criterion_id!r}")
     if len(candidates) == 1:
-        return next(iter(candidates.values()))
+        return next(iter(candidates.values())), None
 
     # Only evidence retries within one rollout always replace the prior verdict.
     rollout = None
@@ -545,7 +543,7 @@ def _replay_evidence(
             )
         rollout = path.with_name(match[1])
         retries[int(match[2] or 0)] = evidence
-    return retries[max(retries)]
+    return retries[max(retries)], None
 
 
 def _recorded_shots(attempt: Path, names: list[str]) -> list[Path]:
@@ -616,20 +614,11 @@ def recorded_judge_inputs(
     *,
     criterion_ids: set[str] | None = None,
 ) -> Iterator[tuple[Criterion, list[Any]]]:
-    """Reconstruct recorded Judge inputs for review without running a model.
+    """Yield criteria and their ordered text/image inputs without running a model.
 
-    Args:
-        run_dir: Local run or extracted cua_traces directory.
-        rubric: Full original rubric rendered with the recorded parameters.
-        report: Original reward-details.json parsed as a CuaReport.
-        criterion_ids: IDs to review, or all criteria when omitted.
-
-    Yields:
-        Each criterion and its ordered text and image payload in rubric order.
-
-    Raises:
-        ValueError: The rubric changed or replay would have to guess an input.
-        OSError: A saved artifact could not be read.
+    Supply an extracted run, the full original rendered rubric and its report.
+    Optional IDs filter the result in rubric order. Reject changed rubrics or
+    incomplete provenance instead of guessing what the Judge saw.
     """
     digest = hashlib.sha256(rubric.model_dump_json().encode()).hexdigest()[:12]
     if report.provenance.get("rubric_sha256") != digest:
@@ -645,15 +634,9 @@ def recorded_judge_inputs(
             if criterion.id not in selected:
                 continue
             cid = criterion.id
-            evidence = _replay_evidence(cid, attempts.get(cid, {}), recorded)
-            verdict = recorded[cid]
-            if (
-                verdict.status == "error"
-                or "shots_judged" not in verdict.model_fields_set
-            ):
+            evidence, shots = _replay_evidence(cid, attempts.get(cid, {}), recorded)
+            if shots is None or recorded[cid].status == "error":
                 raise ValueError(f"No recorded Judge input for {cid!r}")
-            assert evidence.artifacts_dir is not None
-            shots = _recorded_shots(Path(evidence.artifacts_dir), verdict.shots_judged)
             yield (
                 criterion,
                 build_judge_payload(
@@ -719,18 +702,12 @@ async def rejudge_run(
                 continue
             ev = None
             try:
-                ev = _replay_evidence(
-                    criterion.id, evidence_by_criterion.get(criterion.id, {}), recorded
+                ev, shots = _replay_evidence(
+                    criterion.id,
+                    evidence_by_criterion.get(criterion.id, {}),
+                    recorded,
+                    reselect=reselect_shots,
                 )
-                shots = None
-                if recorded is not None and not reselect_shots:
-                    saved = recorded[criterion.id]
-                    # An explicit empty list is a valid text-only judgment.
-                    if "shots_judged" in saved.model_fields_set:
-                        assert ev.artifacts_dir is not None
-                        shots = _recorded_shots(
-                            Path(ev.artifacts_dir), saved.shots_judged
-                        )
                 verdict, resolved = await judge.grade_criterion(
                     criterion,
                     ev,

@@ -292,28 +292,18 @@ should show the new line.
 
 Use `rejudge` to test a Judge change on saved evidence. If the Explorer
 missed the action or never captured the result, run the workflow again.
-Keep the original rubric, context and parameters for prompt comparisons.
+Keep the original rubric, context and parameters. Place `reward-details.json`
+beside `cua_traces/` or pass `--reward-details PATH`.
 
-Place `reward-details.json` beside `cua_traces/`. If the run used a separate reward
-directory, pass `--reward-details /path/to/reward-details.json`.
+Replay uses each verdict's recorded attempt and screenshots, even an empty
+list. Preserve the session folders. Missing or ambiguous evidence exits 2.
+Without a report, keep one attempt or the last evidence retry in a rollout.
 
-By default, `rejudge` follows each verdict's `artifacts_dir` and reuses its
-`shots_judged` list, including an empty list. Keep the session and attempt
-directories intact. A missing or ambiguous attempt or recorded screenshot
-produces an infrastructure error (exit 2). With multiple Explorer samples,
-replay uses the representative attempt for each criterion and skips voting
-across attempts.
-
-To check just two criteria, add `--criterion save --criterion export` using
-IDs from your rubric. Unknown IDs stop the run before inference. The new
-reward covers only the selected criteria. Sessions can still contain shared
-actions. Keep the full rubric so its digest stays comparable.
-
-Without a report, replay requires a single attempt or the last evidence
-retry within one rollout. If no screenshot list was recorded, the Judge
-selects up to 16 frames from the trace. To test a different selection,
-pass `--max-judge-shots N`. This reselects frames from the same attempt,
-even when the original report is present.
+- Repeat `--criterion ID` to grade and score only those criteria.
+- Use `--max-judge-shots N` to reselect frames. Older traces without a
+  recorded selection default to 16.
+- To inspect the saved inputs without a model, iterate over
+  `cua_verifier.recorded_judge_inputs(run_dir, rubric, report)`.
 
 For a single session without shared context or parameters, run the following
 from the repository root with the paths and model for your trial.
@@ -325,30 +315,6 @@ uv run --project cua --frozen cua-verify rejudge \
   --judge-model anthropic:claude-opus-4-6 \
   --judge-samples 3 --out rejudged.json
 ```
-
-### Inspect the recorded input without a model
-
-Use the saved report and the original rendered rubric to inspect the text
-and images in Judge order. This example assumes a session directory and a
-shared context file.
-
-```python
-from cua_verifier import CuaReport, load_rubric, recorded_judge_inputs
-
-report = CuaReport.model_validate_json((run / "reward-details.json").read_bytes())
-rubric = load_rubric(
-    gui / "sessions", report.params, context=(gui / "context.md").read_text()
-)
-for criterion, parts in recorded_judge_inputs(
-    run, rubric, report, criterion_ids={"save"}
-):
-    print(criterion.id, len(parts))
-```
-
-Here `run` and `gui` are paths to the extracted run and the task's `tests/cua`.
-Review requires the recorded rubric digest, Explorer report setting and
-screenshot selection. It cannot detect replacement of a file under the same
-name. Save a digest of the reviewed inputs when binding a label to them.
 
 ## Development
 
