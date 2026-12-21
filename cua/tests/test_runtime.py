@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import re
@@ -35,6 +36,7 @@ from cua_verifier import (
     build_judge_payload,
     load_rubric,
     prune_screenshot_history,
+    recorded_judge_inputs,
     rejudge_run,
     run_cua,
     run_guarded_bash,
@@ -875,6 +877,139 @@ def test_rejudge_attempt_selection(
         assert report.has_infra_error == (None in expected)
         for verdict, name in zip(report.verdicts, expected, strict=True):
             assert verdict.status == ("error" if name is None else "pass")
+
+
+@pytest.fixture
+def recorded_run(tmp_path: Path) -> tuple[Rubric, CuaReport]:
+    """Two verdicts sharing an attempt, one with screenshots and one without."""
+    folder = tmp_path / "cua_traces/editor/run_1"
+    (folder / "shots").mkdir(parents=True)
+    (folder / "initial.png").write_bytes(b"initial")
+    (folder / "extra.png").write_bytes(b"extra")
+    (folder / "shots/saved.png").write_bytes(b"saved")
+    evidence = SessionEvidence(
+        session_id="editor",
+        criterion_ids=["save", "export"],
+        screenshots=["initial.png", "extra.png", "shots/saved.png"],
+        named_shots={"save": ["shots/saved.png"]},
+    )
+    (folder / "evidence.json").write_text(evidence.model_dump_json())
+    rubric = tmp_path / "editor.toml"
+    rubric.write_text(
+        '[[criterion]]\nid = "save"\ndescription = "Save"\n'
+        '[[criterion]]\nid = "export"\ndescription = "Export"\n'
+    )
+    rendered = load_rubric(rubric)
+    digest = hashlib.sha256(rendered.model_dump_json().encode()).hexdigest()[:12]
+    details = tmp_path / "reward-details.json"
+    original = CuaReport(
+        backend="test",
+        provenance={"rubric_sha256": digest, "include_explorer_report": "false"},
+        explorer_model="stub",
+        verdicts=[
+            CriterionVerdict(
+                criterion_id=cid,
+                status="fail",
+                reason="old",
+                artifacts_dir="/old/editor/run_1",
+                shots_judged=names,
+            )
+            for cid, names in [("save", ["initial.png", "saved.png"]), ("export", [])]
+        ],
+    )
+    details.write_text(original.model_dump_json())
+    return rendered, original
+
+
+def test_rejudge_recorded_screenshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_run: tuple[Rubric, CuaReport],
+) -> None:
+    """Review and CLI replay use identical bytes unless reselection is explicit."""
+    rendered, original = recorded_run
+    rubric = tmp_path / "editor.toml"
+    seen: dict[str, list[bytes]] = {}
+
+    async def record(
+        self: MultimodalJudge,
+        criterion: Criterion,
+        evidence: SessionEvidence,
+        shots: list[Path],
+        payload: list[Any],
+    ) -> tuple[CriterionVerdict, str]:
+        """Capture actual payload bytes before any model call."""
+        seen[criterion.id] = [x.data for x in payload if isinstance(x, BinaryImage)]
+        return CriterionVerdict(
+            criterion_id=criterion.id, status="pass", reason="ok"
+        ), self.model
+
+    monkeypatch.setattr(MultimodalJudge, "_grade_once", record)
+    args = ["rejudge", "--run-dir", str(tmp_path), "--rubric", str(rubric)]
+    args += ["--judge-model", "test"]
+    assert cli_main(args) == 0
+    assert seen == {"save": [b"initial", b"saved"], "export": []}
+
+    inputs = {
+        c.id: [x.data for x in parts if isinstance(x, BinaryImage)]
+        for c, parts in recorded_judge_inputs(tmp_path, rendered, original)
+    }
+    assert inputs == seen
+    seen.clear()
+    assert cli_main([*args, "--criterion", "export", "--criterion", "unknown"]) == 2
+    assert not seen
+    out = tmp_path / "subset.json"
+    assert cli_main([*args, "--criterion", "save", "--out", str(out)]) == 0
+    assert seen == {"save": inputs["save"]}
+    result = CuaReport.model_validate_json(out.read_bytes())
+    assert [v.criterion_id for v in result.verdicts] == ["save"]
+    assert result.provenance["rubric_sha256"] == original.provenance["rubric_sha256"]
+    assert json.loads(result.provenance["criterion_ids"]) == ["save"]
+    assert result.reward == 1.0
+
+    # Explicit selection experiments may sample different frames from the same attempt.
+    assert cli_main([*args, "--max-judge-shots", "1"]) == 0
+    assert seen == {"save": [b"saved"], "export": [b"saved"]}
+
+    # A legacy verdict without the field differs from an explicit empty list.
+    report = original.model_dump()
+    del report["verdicts"][0]["shots_judged"]
+    (tmp_path / "reward-details.json").write_text(json.dumps(report))
+    legacy = CuaReport.model_validate(report)
+    with pytest.raises(ValueError, match="No recorded Judge input"):
+        list(recorded_judge_inputs(tmp_path, rendered, legacy))
+    assert cli_main(args) == 0
+    assert seen == {"save": [b"initial", b"extra", b"saved"], "export": []}
+
+
+def test_incomplete_review(
+    tmp_path: Path, recorded_run: tuple[Rubric, CuaReport]
+) -> None:
+    """Missing provenance must not turn a guess into a recorded Judge input."""
+    rendered, original = recorded_run
+    with pytest.raises(ValueError, match="at least one"):
+        list(recorded_judge_inputs(tmp_path, rendered, original, criterion_ids=set()))
+    for key in ("rubric_sha256", "include_explorer_report"):
+        incomplete = original.model_copy(deep=True)
+        del incomplete.provenance[key]
+        with pytest.raises(ValueError, match=key.split("_")[0]):
+            list(recorded_judge_inputs(tmp_path, rendered, incomplete))
+
+
+@pytest.mark.parametrize(
+    "name", ["saved.png", "missing.png", "../initial.png", "link.png"]
+)
+def test_unsafe_or_missing_frame(
+    tmp_path: Path, recorded_run: tuple[Rubric, CuaReport], name: str
+) -> None:
+    """Never substitute another available frame when a selection cannot be resolved."""
+    rubric, report = recorded_run
+    folder = tmp_path / "cua_traces/editor/run_1"
+    (folder / "saved.png").write_bytes(b"ambiguous")
+    (folder / "link.png").symlink_to(tmp_path / "editor.toml")
+    report.verdicts[0].shots_judged = [name]
+    with pytest.raises(ValueError, match="recorded screenshot"):
+        list(recorded_judge_inputs(tmp_path, rubric, report))
 
 
 def test_rejudge_separate_report(

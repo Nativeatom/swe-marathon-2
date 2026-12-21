@@ -162,7 +162,7 @@ async def _cmd_rejudge(
     """Run the Judge on saved evidence with validated inputs and return the CLI exit code."""
     judge = MultimodalJudge(
         args.judge_model,
-        max_shots=args.max_judge_shots,
+        max_shots=args.max_judge_shots if args.max_judge_shots is not None else 16,
         include_explorer_report=args.include_explorer_report,
     )
     try:
@@ -173,6 +173,8 @@ async def _cmd_rejudge(
             params=params,
             judge_samples=args.judge_samples,
             reward_details=args.reward_details,
+            reselect_shots=args.max_judge_shots is not None,
+            criterion_ids=set(args.criterion) if args.criterion else None,
         )
     except (OSError, ValueError) as exc:
         print(f"Cannot load saved CUA evidence: {exc}", file=sys.stderr)
@@ -364,6 +366,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-dir", required=True, help="Directory containing saved cua_traces/"
     )
     rej_p.add_argument(
+        "--criterion",
+        action="append",
+        metavar="ID",
+        help="Only grade this criterion (repeatable). The reward covers selected criteria only.",
+    )
+    rej_p.add_argument(
         "--reward-details",
         type=Path,
         help="Original reward-details.json if stored separately from the run",
@@ -382,7 +390,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         help="Judge samples per criterion (early-stop majority)",
     )
-    rej_p.add_argument("--max-judge-shots", type=int, default=16)
+    rej_p.add_argument(
+        "--max-judge-shots",
+        type=int,
+        help="Reselect up to N screenshots instead of replaying shots_judged (default for traces without a selection: 16).",
+    )
     rej_p.add_argument("--include-explorer-report", action="store_true")
     _add_unmeasured_args(rej_p, default_policy)
     rej_p.add_argument("--out", help="Optional output path for rejudged CuaReport JSON")
