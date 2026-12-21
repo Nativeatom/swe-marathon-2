@@ -65,6 +65,7 @@ Check whether collecting evidence changes the next action. Copying editor
 text between Cut and Paste replaces the clipboard. Opening an inspector can
 move focus. If in doubt, repeat the sequence without the intermediate probe.
 
+For the `app_clone` track, [check the solver's access to the reference](../../app-clone/SKILL.md#before-a-trial).
 For paired apps, test isolation outside the scored run. Make a unique edit
 in the reference alone. Check the submission's view, clipboard or output
 for that edit. Verify which app produced each piece of evidence. Reset and

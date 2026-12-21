@@ -5,6 +5,10 @@ the grade, tests, generators, labeled cases and available source for both
 apps. Use prior reviews and any [Oddish findings](../../../ODDISH.md#trial-evidence)
 to choose what to probe.
 
+For the `app_clone` track, [review the solver's use of the reference](../../app-clone/SKILL.md#after-a-trial).
+Use the solver's own trajectory for this check. The Explorer's actions
+belong to grading.
+
 ## Review the evidence
 
 For central CUA, follow each verdict's `artifacts_dir` separately. Criteria
