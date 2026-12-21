@@ -44,11 +44,15 @@ A screenshot of three tabs alone cannot prove the shortcut works.
 | During a trial | The [task launcher](../tasks/static/app_clone/openscad-rebuild/tests/cua/cua_stage.sh) calls `cua-verify run`. | Traces, criterion verdicts and a CUA score. |
 | After a trial | Ask for [cua-qa on the graded build](#review-a-trial), even if it earned full credit. | Which decisions the evidence supports and what to retest. |
 
-Skills are instructions for your coding agent. They use the current session.
-`run` and `rejudge` call models and require configured credentials. Authors
-do not need a personal local API key for local QA; [live calibration, injection
-controls, and trace validation](../resources/requirement.md#llm-judges) for
-shared CUA can run on Oddish.
+Local QA uses the current coding session and saved traces. Run live
+[calibration](../resources/requirement.md#llm-judges) separately.
+`run` and `rejudge` call models and require configured credentials.
+
+If the task does not yet exist on Oddish, complete all calibration locally
+before the first upload, including paired injection controls and trace
+validation. Once the task exists on Oddish, you can run these shared CUA
+checks locally or on Oddish. Custom judges still require local calibration
+and trace validation before Oddish execution.
 
 ## Lint a rubric
 

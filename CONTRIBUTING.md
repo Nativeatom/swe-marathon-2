@@ -171,9 +171,11 @@ workflows. Record any checks that still need a running build.
 Use [Oddish](resources/ODDISH.md) for package preflight, trials, QA, and artifact
 collection. Prepare the generated task bundle, check that the service supports
 its task layout and verifier configuration, and follow the installed CLI's skill
-and help for current commands. Complete required
-[LLM judge calibration and trace validation](resources/requirement.md#llm-judges)
-before execution.
+and help for current commands. If the task does not yet exist on Oddish,
+complete all [judge calibration and trace validation](resources/requirement.md#llm-judges)
+locally before the first upload. For existing tasks, shared CUA calibration can
+run locally or on Oddish. Other judges still require local calibration and
+trace validation before execution.
 
 Run the implemented step sequence and inspect what happened: the agent's actions,
 deliverables, preserved state, check results, and failure points. Record task and

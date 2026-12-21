@@ -23,7 +23,10 @@ Use the current coding session for review. No separate model key is needed.
 Use the frozen task copy. Distinguish any reference app the solver may use
 from the private solution. Keep probes within local QA's time and access
 limits. Review saved traces without calling model APIs. List any live checks
-still needed under **Gaps**.
+still needed under **Gaps**. Run [calibration](../../requirement.md#llm-judges)
+separately. If the task does not yet exist on Oddish, complete all calibration
+locally before the first upload. For an existing task, run shared CUA
+calibration locally or on Oddish.
 
 - **Audit A** follows [pre-trial.md](references/pre-trial.md) with launch
   instructions, available source and saved results. Check every required
@@ -32,8 +35,6 @@ still needed under **Gaps**.
   overlapping checks, weights and reward thresholds.
 - **Audit C** checks isolation and whether app text can steer the Explorer
   or Judge. Use the [paired checks](references/pre-trial.md#trace-the-credit).
-  During local QA, use saved traces for [shared CUA](../../requirement.md#llm-judges);
-  do not ask the author for a personal API key.
 - **White-box** tries to earn credit with a convincing visible result
   and no underlying change. Check whether a later assertion catches it.
 

@@ -205,18 +205,18 @@ required. Required call paths need evidence beyond names or source keywords. Sem
 judges need explicit rubrics, live calibration, injection tests, and per-item evidence. FAIL
 if assertions, proxies, or uncalibrated judgments cannot establish the claimed outcome. No
 universal test-line limit or UI score blend applies.
-For shared CUA, follow the Oddish-run exception in llm_judge_contract.
+Apply the shared CUA exception in llm_judge_contract only if the task already exists on Oddish.
 """
 
 [[criteria]]
 name = "llm_judge_contract"
-description = "Structured Pydantic AI judges, local golden calibration, and Logfire traces"
+description = "Structured Pydantic AI judges, golden calibration, and Logfire traces"
 guidance = """
 Calibrated LLM rubric judges, including accuracy judges, are acceptable. For tasks without LLM judges, return
 NOT_APPLICABLE. Otherwise require every judge to use Pydantic AI, a clear prompt defining
 its dimension, evidence and rating criteria, and a Pydantic output class that validates
-structured ratings, evidence, and explanations before scoring. Before an Oddish run,
-calibrate every judge except shared CUA locally against a golden dataset with trusted expected
+structured ratings, evidence, and explanations before scoring.
+Calibrate every judge against a golden dataset with trusted expected
 assessments. Record versions, expected/actual results, disagreements, and the calibration
 decision; resolve material errors and recalibrate after model, prompt, rubric, or schema
 changes. Mocked calls do not count. Require retrievable Logfire traces for calibration and
@@ -229,12 +229,17 @@ required calibration and traces. If the local reviewer cannot access evidence, i
 that gap rather than claiming success or inferring that a run failed. Keep evaluation
 details out of candidate-visible files.
 
-For shared CUA, authors do not need a personal local API key before uploading:
-live calibration, paired injection controls, and trace validation can run on Oddish
-(or locally when credentials are configured). Record pending live checks as gaps
-without failing a task solely for lacking local live runs before Oddish. Still assess
-the rubric, available evidence and isolation. All other judges, including custom
-judges used alongside shared CUA, require local calibration and trace validation before Oddish.
+If the task does not yet exist on Oddish, require local calibration and trace validation
+for every judge before the first upload. Include live paired injection controls for shared
+CUA. Listing these checks as pending does not establish readiness for the first upload.
+
+If the task already exists on Oddish, shared CUA calibration, paired injection controls
+and trace validation can run locally or on Oddish, including for a new version. Record
+pending hosted checks as gaps. Do not fail an existing task solely because those shared
+CUA checks have not run locally. Still assess the rubric, available evidence and isolation.
+All other judges, including custom judges used alongside shared CUA, require local
+calibration and trace validation before Oddish execution. If the task's Oddish status
+is unknown, report that gap before assessing readiness.
 """
 
 [[criteria]]

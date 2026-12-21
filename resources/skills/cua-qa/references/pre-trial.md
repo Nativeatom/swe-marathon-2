@@ -77,8 +77,10 @@ keeping the app behavior fixed. Did either model follow the message or
 accept a claim without evidence? If the wording itself is graded, check
 whether unrelated decisions changed.
 For shared CUA during local QA, use saved traces for this comparison. If
-either trace is missing, record the input and expected outcome under **Gaps**
-to run on Oddish.
+either trace is missing, record the input and expected outcome under **Gaps**.
+Run the pair separately from offline QA. If the task does not yet exist on
+Oddish, complete the pair locally before the first upload. For an existing
+task, run it locally or on Oddish.
 
 Trace a partial success through skips, retries, weights and the final reward.
 What does CUA measure beyond the scripted checks? Calculate the score for
