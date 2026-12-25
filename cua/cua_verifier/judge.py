@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -620,7 +621,7 @@ def recorded_judge_inputs(
     Optional IDs filter the result in rubric order. Reject changed rubrics or
     incomplete provenance instead of guessing what the Judge saw.
     """
-    digest = hashlib.sha256(rubric.model_dump_json().encode()).hexdigest()[:12]
+    digest = rubric.sha256
     if report.provenance.get("rubric_sha256") != digest:
         raise ValueError("Recorded rubric does not match the rendered rubric")
     flag = report.provenance.get("include_explorer_report")
@@ -649,6 +650,47 @@ def recorded_judge_inputs(
             )
 
 
+async def grade_items_bounded[T](
+    items: Sequence[T],
+    grade_one: Callable[[T], Awaitable[tuple[CriterionVerdict, str | None]]],
+    *,
+    concurrency: int,
+) -> tuple[list[CriterionVerdict], str | None]:
+    """Run ``grade_one`` across ``items`` with bounded concurrency, preserving order.
+
+    Shared by ``executor._grade_criteria`` and ``rejudge_run`` so parallel judge
+    execution and resolved-model selection behave identically in both paths.
+
+    Args:
+        items: Sequence of criterion inputs to grade in rubric order.
+        grade_one: Async callable returning ``(verdict, resolved_model)`` for
+            one item. Callers handle per-item exceptions inside ``grade_one``.
+        concurrency: Maximum concurrent judge calls (must be >= 1).
+
+    Returns:
+        ``(verdicts, resolved_model)`` where ``verdicts`` matches ``items``
+        order and ``resolved_model`` is the last non-empty model string.
+
+    Raises:
+        ValueError: ``concurrency`` is less than 1.
+    """
+    if concurrency < 1:
+        raise ValueError("judge_concurrency must be >= 1")
+    if concurrency == 1 or len(items) <= 1:
+        results = [await grade_one(item) for item in items]
+    else:
+        sem = asyncio.Semaphore(concurrency)
+
+        async def _run(item: T) -> tuple[CriterionVerdict, str | None]:
+            async with sem:
+                return await grade_one(item)
+
+        results = list(await asyncio.gather(*(_run(item) for item in items)))
+    verdicts = [verdict for verdict, _ in results]
+    judge_resolved = next((res for _, res in reversed(results) if res), None)
+    return verdicts, judge_resolved
+
+
 async def rejudge_run(
     run_dir: Path,
     rubric: Rubric,
@@ -656,6 +698,7 @@ async def rejudge_run(
     *,
     params: dict[str, Any] | None = None,
     judge_samples: int = 1,
+    judge_concurrency: int = 4,
     reward_details: Path | None = None,
     reselect_shots: bool = False,
     criterion_ids: set[str] | None = None,
@@ -668,6 +711,7 @@ async def rejudge_run(
         judge: Judge to call with each selected attempt.
         params: Rendered rubric parameters to store in the new report.
         judge_samples: Maximum Judge votes per criterion on the same evidence.
+        judge_concurrency: Maximum criteria judged in parallel (must be >= 1).
         reward_details: Original report path, defaulting to the run's reward-details.json.
         reselect_shots: Apply the Judge's current screenshot budget instead of
             replaying the recorded selection. Does not change attempt selection.
@@ -676,7 +720,13 @@ async def rejudge_run(
     Returns:
         Fresh verdicts, with infrastructure errors for missing or ambiguous attempts.
         Votes across multiple Explorer samples are not recomputed.
+
+    Raises:
+        ValueError: ``judge_concurrency`` is less than 1 or ``criterion_ids``
+            names an unknown criterion.
     """
+    if judge_concurrency < 1:
+        raise ValueError("judge_concurrency must be >= 1")
     selected = _selected_ids(rubric, criterion_ids)
     if reward_details is None:
         default = run_dir / "reward-details.json"
@@ -694,44 +744,52 @@ async def rejudge_run(
         evidences = [
             ev for ev in evidences if criterion_ids.intersection(ev.criterion_ids)
         ]
-    verdicts: list[CriterionVerdict] = []
-    judge_resolved: str | None = None
-    for session in rubric.sessions:
-        for criterion in session.criteria:
-            if criterion.id not in selected:
-                continue
-            ev = None
-            try:
-                ev, shots = _replay_evidence(
-                    criterion.id,
-                    evidence_by_criterion.get(criterion.id, {}),
-                    recorded,
-                    reselect=reselect_shots,
-                )
-                verdict, resolved = await judge.grade_criterion(
-                    criterion,
-                    ev,
-                    rubric_description=session.description,
-                    samples=judge_samples,
-                    shots=shots,
-                )
-                judge_resolved = resolved
-                verdicts.append(verdict)
-            except Exception as exc:  # noqa: BLE001
-                verdicts.append(
-                    CriterionVerdict(
-                        criterion_id=criterion.id,
-                        status="error",
-                        failure_source="infra_error",
-                        weight=criterion.weight,
-                        reason=f"{type(exc).__name__}: {exc}",
-                        artifacts_dir=ev.artifacts_dir if ev else None,
-                    )
-                )
-
-    rubric_sha = hashlib.sha256(rubric.model_dump_json().encode("utf-8")).hexdigest()[
-        :12
+    items = [
+        (session.description, criterion)
+        for session in rubric.sessions
+        for criterion in session.criteria
+        if criterion.id in selected
     ]
+
+    async def _grade_item(
+        pair: tuple[str, Criterion],
+    ) -> tuple[CriterionVerdict, str | None]:
+        session_desc, criterion = pair
+        ev = None
+        started = time.monotonic()
+        try:
+            ev, shots = _replay_evidence(
+                criterion.id,
+                evidence_by_criterion.get(criterion.id, {}),
+                recorded,
+                reselect=reselect_shots,
+            )
+            return await judge.grade_criterion(
+                criterion,
+                ev,
+                rubric_description=session_desc,
+                samples=judge_samples,
+                shots=shots,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return (
+                CriterionVerdict(
+                    criterion_id=criterion.id,
+                    status="error",
+                    failure_source="infra_error",
+                    weight=criterion.weight,
+                    reason=f"{type(exc).__name__}: {exc}",
+                    latency_s=round(time.monotonic() - started, 2),
+                    artifacts_dir=ev.artifacts_dir if ev else None,
+                ),
+                None,
+            )
+
+    verdicts, judge_resolved = await grade_items_bounded(
+        items, _grade_item, concurrency=judge_concurrency
+    )
+
+    rubric_sha = rubric.sha256
     return CuaReport(
         backend="rejudge",
         explorer_model="saved",

@@ -364,6 +364,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai"] },
+    { name = "pytest" },
 ]
 
 [package.optional-dependencies]
@@ -377,7 +378,6 @@ web = [
 [package.dev-dependencies]
 dev = [
     { name = "playwright" },
-    { name = "pytest" },
 ]
 
 [package.metadata]
@@ -388,14 +388,12 @@ requires-dist = [
     { name = "playwright", marker = "extra == 'web'", specifier = ">=1.50.0,<2.0" },
     { name = "pydantic", specifier = ">=2.10.0,<3.0" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google"], specifier = ">=2.74.0,<2.85.0" },
+    { name = "pytest", specifier = ">=8.4.0" },
 ]
 provides-extras = ["web", "logfire"]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "playwright", specifier = ">=1.50.0,<2.0" },
-    { name = "pytest", specifier = ">=8.4.0" },
-]
+dev = [{ name = "playwright", specifier = ">=1.50.0,<2.0" }]
 
 [[package]]
 name = "distro"

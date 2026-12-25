@@ -58,16 +58,31 @@ part of the work. Choose records and paths appropriate to the task without
 explaining the final grader. Preserve necessary attribution and let installed
 tools be discoverable instead of listing inventories.
 
-## Let readable code carry the detail
+## Let readable code and reference binaries carry the detail
 
-Some tasks ship fixed code the candidate can read: an environment, a training
-loop, an interface file. That code already says how its functions are called, in
-what order and within what limits. Do not repeat it in the brief. A second copy
-drifts the moment a rule changes, and the author then finds a brief that
-contradicts the code. Reading the code is also work a researcher or engineer
-would do anyway.
+Some tasks ship fixed code, headers, manuals, or an installed reference binary
+the candidate can run and inspect. Those artifacts already define the flags,
+menus, dialogs, file formats, function signatures, and behavior. Do not repeat
+feature inventories or flag lists in `instruction.md`: a second copy bloats the
+brief and drifts the moment a build flag or version changes, causing the brief
+to contradict the reference. Discovering behavior from the reference binary,
+docs, or readable code is part of the engineering work.
 
-For such a task the brief can be short. This is the shape the author settled on
+Keep the brief short and minimal (no overspecification, no underspecification).
+For a reference-parity or app-clone task, state only what running the reference
+or reading the code cannot reveal:
+
+- **Goal & reference location.** What to build, where the installed reference,
+  headers, resources, and offline docs live, and that the installed program wins
+  when docs disagree.
+- **Explicit exclusions & constraints.** Features intentionally out of scope,
+  clean-room rules, and allowed vs. forbidden libraries.
+- **Deliverable & runtime contract.** Exact output paths, build script contract,
+  offline/unprivileged/single-thread/clean-HOME runtime rules, size caps, and
+  time budget — without leaking grader timeouts, polling intervals, scripted key
+  sequences, or accessibility/test-driver mechanics.
+
+For fixed-code research tasks, this is the shape the author settled on
 for the [curriculum research task](../../../tasks/static/ai_research/open_ended_rl/craftax-teacher/instruction.md):
 
 - **Goal.** The role, the ambition, the time budget in bold, and what counts as

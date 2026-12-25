@@ -1,10 +1,11 @@
-"""Lint CUA rubrics, run verification and rejudge saved evidence."""
+"""Lint, check, run and rejudge CUA rubrics and saved evidence."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ from cua_verifier.executor import (
 from cua_verifier.explorer import PydanticAiExplorer
 from cua_verifier.judge import MultimodalJudge, rejudge_run
 from cua_verifier.schema import Rubric, lint_task, load_rubric
-from cua_verifier.session import BashPolicy
+from cua_verifier.session import BashPolicy, parse_blocked_patterns
 from cua_verifier.target import AppTarget
 
 
@@ -41,17 +42,6 @@ def _parse_params(raw: str) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise TypeError("--params must contain a JSON object")
     return params
-
-
-def _parse_blocked_patterns(entries: list[str]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for item in entries:
-        if "::" in item:
-            pat, msg = item.split("::", 1)
-            out.append((pat, msg))
-        else:
-            out.append((item, "blocked by verifier bash policy"))
-    return out
 
 
 async def _cmd_run(
@@ -75,6 +65,7 @@ async def _cmd_run(
     policy = Policy(
         samples=args.samples,
         judge_samples=args.judge_samples,
+        judge_concurrency=args.judge_concurrency,
         timeout_s=args.timeout_s,
         on_turn_limit=args.on_turn_limit,
         evidence_reruns=args.evidence_reruns,
@@ -90,7 +81,7 @@ async def _cmd_run(
 
     bash_policy = BashPolicy(
         enabled=args.enable_bash,
-        blocked_patterns=_parse_blocked_patterns(args.block_pattern or []),
+        blocked_patterns=parse_blocked_patterns(args.block_pattern or []),
         judge_output_patterns=list(args.judge_bash_output or []),
         judge_output_max_chars=args.judge_bash_output_chars,
         user=args.bash_user,
@@ -172,6 +163,7 @@ async def _cmd_rejudge(
             judge,
             params=params,
             judge_samples=args.judge_samples,
+            judge_concurrency=args.judge_concurrency,
             reward_details=args.reward_details,
             reselect_shots=args.max_judge_shots is not None,
             criterion_ids=set(args.criterion) if args.criterion else None,
@@ -220,6 +212,165 @@ def _cmd_lint(rubric: Rubric, *, as_json: bool) -> int:
     return 0
 
 
+def _emit_qa_report(
+    report: dict[str, Any],
+    report_dir: Path,
+    *,
+    as_json: bool,
+    indent: int | None = None,
+) -> int:
+    """Print a QA report as JSON or rendered text and return its CLI exit code."""
+    from cua_verifier.qa import render
+
+    if as_json:
+        print(json.dumps(report, indent=indent))
+    else:
+        print(render(report), end="")
+        print(f"Full report  {report_dir / 'report.md'}")
+    return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 2}[report["overall"]]
+
+
+def _cmd_check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run task verifier QA (lazy-imports cua_verifier.qa)."""
+    only_flags = [
+        name
+        for name, active in (
+            ("--preflight-only", args.preflight_only),
+            ("--review-only", args.review_only),
+            ("--calibrate-only", args.calibrate_only),
+        )
+        if active
+    ]
+    if len(only_flags) > 1:
+        parser.error(f"Use at most one of {', '.join(only_flags)}")
+    if not 1 <= args.minutes <= 240:
+        parser.error("--minutes must be between 1 and 240")
+    if not 1 <= args.concurrency <= 16:
+        parser.error("--concurrency must be between 1 and 16")
+    if (args.preflight_only or args.review_only) and (
+        args.cases or args.challenges or args.baseline
+    ):
+        parser.error(
+            f"{only_flags[0]} cannot be combined with --cases, --challenges or --baseline"
+        )
+
+    from cua_verifier.qa import (
+        has_cua_rubric,
+        run_qa,
+        validate_task_dir,
+        write_blocked_report,
+        write_report,
+    )
+
+    task = args.task.resolve()
+    if (path_error := validate_task_dir(task)) is not None:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "overall": "FAIL",
+                        "preflight_status": "FAIL",
+                        "error": path_error,
+                    }
+                )
+            )
+        else:
+            print(path_error, file=sys.stderr)
+        return 1
+
+    report_dir = args.report or (task / "experiment/task-qa")
+    selected = set(args.criterion) if args.criterion else None
+    try:
+        params = _parse_params(args.params) if args.params else {}
+    except (OSError, TypeError, ValueError) as exc:
+        try:
+            err_report = write_blocked_report(
+                task,
+                report_dir,
+                error=str(exc),
+                model=args.model,
+                selected=selected,
+            )
+        except OSError as write_exc:
+            print(
+                f"Warning: could not update report in {report_dir}: {write_exc}",
+                file=sys.stderr,
+            )
+            err_report = {"overall": "INCOMPLETE", "error": str(exc)}
+        if args.json:
+            print(json.dumps(err_report))
+        else:
+            print(exc, file=sys.stderr)
+        return 2
+
+    if has_cua_rubric(task):
+        try:
+            rubric = lint_task(task, params=params or None)
+            lint_error = None
+        except (OSError, TypeError, ValueError) as exc:
+            rubric = None
+            lint_error = str(exc)
+    else:
+        rubric = None
+        lint_error = None
+
+    try:
+        report = asyncio.run(
+            run_qa(
+                task,
+                rubric,
+                report_dir,
+                lint_error=lint_error,
+                model=args.model,
+                image=args.reference_image,
+                params=params,
+                cases=args.cases,
+                challenges_path=args.challenges,
+                baseline=args.baseline,
+                selected=selected,
+                preflight_only=args.preflight_only,
+                review_only=args.review_only,
+                calibrate_only=args.calibrate_only,
+                minutes=args.minutes,
+                concurrency=args.concurrency,
+                fresh=args.fresh,
+            )
+        )
+        write_report(report_dir, report)
+    except (OSError, TypeError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"overall": "INCOMPLETE", "error": str(exc)}))
+        else:
+            print(exc, file=sys.stderr)
+        return 2
+
+    return _emit_qa_report(report, report_dir, as_json=args.json)
+
+
+def _cmd_dispute(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Record or withdraw a reviewer dispute on one non-preflight blocking finding."""
+    if bool(args.reason) == bool(args.withdraw):
+        parser.error("Specify either --reason TEXT or --withdraw (not both)")
+
+    from cua_verifier.qa import dispute_finding
+
+    try:
+        report = dispute_finding(
+            args.report_dir,
+            args.finding_id,
+            reason=args.reason,
+            withdraw=args.withdraw,
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(exc, file=sys.stderr)
+        return 2
+
+    return _emit_qa_report(report, args.report_dir, as_json=args.json, indent=2)
+
+
 def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> None:
     p.add_argument(
         "--unmeasured",
@@ -235,14 +386,9 @@ def _add_unmeasured_args(p: argparse.ArgumentParser, default_policy: Policy) -> 
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the three CUA commands with shared rubric input options."""
-    parser = argparse.ArgumentParser(
-        prog="cua-verify", description="Centralized CUA verifier CLI."
-    )
-    parser.set_defaults(task=None, json=False)
-    sub = parser.add_subparsers(dest="command", required=True)
-
+def _add_run_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser], default_policy: Policy
+) -> argparse.ArgumentParser:
     run_p = sub.add_parser(
         "run", help="Run CUA verification against a web or X11 desktop target."
     )
@@ -275,7 +421,6 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--judge-model", help="Judge model (defaults to --explorer-model)"
     )
-    default_policy = Policy()
     default_retry = default_policy.retry
     run_p.add_argument(
         "--samples",
@@ -288,6 +433,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=default_policy.judge_samples,
         help="Judge samples per criterion per rollout",
+    )
+    run_p.add_argument(
+        "--judge-concurrency",
+        type=int,
+        default=default_policy.judge_concurrency,
+        help="Maximum criteria judged in parallel per session (default: 4)",
     )
     run_p.add_argument(
         "--on-turn-limit",
@@ -357,7 +508,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_p.add_argument("--write-reward-txt", action="store_true")
     run_p.add_argument("--trace-name", help="Optional Logfire span name")
+    return run_p
 
+
+def _add_rejudge_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser], default_policy: Policy
+) -> argparse.ArgumentParser:
     rej_p = sub.add_parser(
         "rejudge",
         help="Call the Judge again on saved evidence without running the Explorer.",
@@ -391,6 +547,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Judge samples per criterion (early-stop majority)",
     )
     rej_p.add_argument(
+        "--judge-concurrency",
+        type=int,
+        default=default_policy.judge_concurrency,
+        help="Maximum criteria judged in parallel (default: 4)",
+    )
+    rej_p.add_argument(
         "--max-judge-shots",
         type=int,
         help="Reselect up to N screenshots instead of replaying shots_judged (default for traces without a selection: 16).",
@@ -398,7 +560,12 @@ def build_parser() -> argparse.ArgumentParser:
     rej_p.add_argument("--include-explorer-report", action="store_true")
     _add_unmeasured_args(rej_p, default_policy)
     rej_p.add_argument("--out", help="Optional output path for rejudged CuaReport JSON")
+    return rej_p
 
+
+def _add_lint_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> argparse.ArgumentParser:
     lint_p = sub.add_parser(
         "lint",
         help="Statically check CUA TOML rubric files and placeholders.",
@@ -416,6 +583,141 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit lint result as JSON",
     )
+    return lint_p
+
+
+def _add_check_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    check_p = sub.add_parser(
+        "check",
+        help="Run pre-trial task verifier QA (preflight, audit, review, and calibration).",
+    )
+    check_p.add_argument("task", type=Path, help="Path to the task or step directory")
+    check_p.add_argument(
+        "--model",
+        default=os.environ.get("TASK_QA_MODEL"),
+        help="Pydantic AI model ID (or set TASK_QA_MODEL), e.g. openai-codex:MODEL",
+    )
+    check_p.add_argument(
+        "--reference-image",
+        default=os.environ.get("TASK_QA_IMAGE"),
+        help="Local Docker image for isolated reference desktop & calibration (or set TASK_QA_IMAGE)",
+    )
+    check_p.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Run deterministic preflight checks only with no model calls",
+    )
+    check_p.add_argument(
+        "--review-only",
+        action="store_true",
+        help="Run preflight, verifier audit, and review/coverage without calibration",
+    )
+    check_p.add_argument(
+        "--calibrate-only",
+        action="store_true",
+        help="Run calibration only using --cases, --challenges, or cached plans",
+    )
+    check_p.add_argument(
+        "--cases",
+        type=Path,
+        help="JSONL file of labeled controls pointing to saved reward-details.json reports",
+    )
+    check_p.add_argument(
+        "--challenges",
+        type=Path,
+        help="JSON file with pinned working/defective variant setups for Explorer+Judge runs",
+    )
+    check_p.add_argument(
+        "--baseline",
+        type=Path,
+        help="Prior report.json to compare calibration metrics against on the same labels",
+    )
+    check_p.add_argument(
+        "--criterion",
+        action="append",
+        metavar="ID",
+        help="Limit review sessions and calibration to this criterion (repeatable)",
+    )
+    check_p.add_argument(
+        "--params",
+        help="Static rubric parameters as JSON string or path to a JSON file",
+    )
+    check_p.add_argument(
+        "--concurrency",
+        type=int,
+        default=3,
+        help="Max parallel desktop containers (default 3)",
+    )
+    check_p.add_argument(
+        "--minutes",
+        type=int,
+        default=30,
+        help="Total time budget in minutes (1–240, default 30)",
+    )
+    check_p.add_argument(
+        "--report",
+        type=Path,
+        metavar="DIR",
+        help="Directory for report.md, report.json and session caches (default TASK/experiment/task-qa)",
+    )
+    check_p.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Ignore cached sessions, coverage and variants for a clean full pass",
+    )
+    check_p.add_argument(
+        "--json", action="store_true", help="Print the full report as JSON on stdout"
+    )
+
+
+def _add_dispute_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    dispute_p = sub.add_parser(
+        "dispute",
+        help="Dispute (or withdraw a dispute on) a non-preflight blocking QA finding.",
+    )
+    dispute_p.add_argument(
+        "report_dir",
+        type=Path,
+        help="Report directory containing report.json",
+    )
+    dispute_p.add_argument(
+        "finding_id",
+        help="ID of an open blocking finding from report.json (e.g. AUD-001 or coverage/AUD-02)",
+    )
+    dispute_p.add_argument(
+        "--reason",
+        help="Human reviewer justification for disputing this finding",
+    )
+    dispute_p.add_argument(
+        "--withdraw",
+        action="store_true",
+        help="Withdraw a previously recorded dispute on this finding",
+    )
+    dispute_p.add_argument(
+        "--json", action="store_true", help="Print the updated report as JSON on stdout"
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the verifier CLI commands (exposed as both cua-verify and task-verify)."""
+    invoked = Path(sys.argv[0]).name if sys.argv else ""
+    prog = invoked if invoked in ("cua-verify", "task-verify") else "cua-verify"
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Task and CUA verifier CLI."
+    )
+    parser.set_defaults(task=None, json=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+    default_policy = Policy()
+
+    run_p = _add_run_parser(sub, default_policy)
+    rej_p = _add_rejudge_parser(sub, default_policy)
+    lint_p = _add_lint_parser(sub)
+    _add_check_parser(sub)
+    _add_dispute_parser(sub)
 
     for command in (run_p, rej_p, lint_p):
         command.add_argument(
@@ -430,11 +732,41 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _use_system_ca_bundle() -> None:
+    """Prefer the OS CA bundle when present so sandbox proxy roots are trusted."""
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return
+    for bundle in (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+    ):
+        if Path(bundle).is_file():
+            os.environ["SSL_CERT_FILE"] = bundle
+            return
+
+
 def main(argv: list[str] | None = None) -> int:
     """Validate CLI inputs before starting any model calls and return the exit code."""
+    _use_system_ca_bundle()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "check":
+        return _cmd_check(parser, args)
+    if args.command == "dispute":
+        return _cmd_dispute(parser, args)
     if args.command == "run":
+        if args.samples < 1:
+            parser.error("--samples must be >= 1")
+        if args.judge_samples < 1:
+            parser.error("--judge-samples must be >= 1")
+        if args.judge_concurrency < 1:
+            parser.error("--judge-concurrency must be >= 1")
+        if args.evidence_reruns < 0:
+            parser.error("--evidence-reruns must be >= 0")
+        if args.defect_reruns < 0:
+            parser.error("--defect-reruns must be >= 0")
+        if not 0.0 <= args.max_unmeasured_weight <= 1.0:
+            parser.error("--max-unmeasured-weight must be between 0 and 1")
         if args.judge_bash_output and not args.enable_bash:
             parser.error("--judge-bash-output requires --enable-bash")
         for pattern in args.judge_bash_output or []:
@@ -446,6 +778,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if args.judge_bash_output_chars < 1:
             parser.error("--judge-bash-output-chars must be >= 1")
+    if args.command == "rejudge":
+        if args.judge_samples < 1:
+            parser.error("--judge-samples must be >= 1")
+        if args.judge_concurrency < 1:
+            parser.error("--judge-concurrency must be >= 1")
+        if not 0.0 <= args.max_unmeasured_weight <= 1.0:
+            parser.error("--max-unmeasured-weight must be between 0 and 1")
     if args.task is not None and args.context_file is not None:
         parser.error("use --rubric with --context-file to specify custom paths")
 

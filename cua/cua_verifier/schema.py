@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from pathlib import Path
@@ -90,6 +91,11 @@ class Rubric(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sessions: list[SessionSpec] = Field(min_length=1)
+
+    @property
+    def sha256(self) -> str:
+        """Return the short digest used by run and rejudge for a rendered rubric."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:12]
 
     @property
     def criteria(self) -> list[Criterion]:

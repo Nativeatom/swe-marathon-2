@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import io
 import json
 import re
 import shutil
+import ssl
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Self
 
+import httpx
 import pytest
 from cua_verifier import (
     AppTarget,
@@ -900,7 +901,7 @@ def recorded_run(tmp_path: Path) -> tuple[Rubric, CuaReport]:
         '[[criterion]]\nid = "export"\ndescription = "Export"\n'
     )
     rendered = load_rubric(rubric)
-    digest = hashlib.sha256(rendered.model_dump_json().encode()).hexdigest()[:12]
+    digest = rendered.sha256
     details = tmp_path / "reward-details.json"
     original = CuaReport(
         backend="test",
@@ -1887,6 +1888,17 @@ def test_long_params_json_x11_punctuation_and_transient_status_regex() -> None:
     )
     assert retry.is_transient(RuntimeError("HTTP 503 Service Unavailable"))
     assert retry.is_transient(RuntimeError("status_code=429 too many requests"))
+    assert retry.is_transient(httpx.ReadError("unexpected EOF"))
+    assert retry.is_transient(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+    wrapped_tls = RuntimeError("request failed")
+    wrapped_tls.__cause__ = ssl.SSLEOFError("unexpected eof")
+    assert retry.is_transient(wrapped_tls)
+    assert not retry.is_transient(
+        ssl.SSLCertVerificationError("self-signed certificate in certificate chain")
+    )
+    wrapped_cert = httpx.ConnectError("SSL handshake failed")
+    wrapped_cert.__cause__ = ssl.SSLCertVerificationError("certificate verify failed")
+    assert not retry.is_transient(wrapped_cert)
 
 
 def test_judge_visible_bash_output_reaches_judge_only_for_marked_commands(
@@ -2679,12 +2691,299 @@ def test_lint_task(
     assert "context.md" in capsys.readouterr().out
 
 
-def test_lint_flat_task(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Accept a flat rubric and reject conflicting directories instead of skipping files."""
+def test_lint_rejects_conflicting_flat_and_sessions_dirs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject a task that defines both flat tests/cua/*.toml files and tests/cua/sessions/."""
     gui = tmp_path / "tests/cua"
-    gui.mkdir(parents=True)
+    (gui / "sessions").mkdir(parents=True)
     (gui / "save.toml").write_text('[[criterion]]\ndescription = "Save"\n')
-    assert cli_main(["lint", str(tmp_path)]) == 0
-    (gui / "sessions").mkdir()
     assert cli_main(["lint", str(tmp_path)]) == 1
     assert "both" in capsys.readouterr().err
+
+
+class _ParallelExplorer:
+    """Minimal explorer stub that writes a valid screenshot and evidence file."""
+
+    name = "fake"
+    model = "fake-explorer"
+    system_prompt_sha256 = "e" * 64
+
+    async def explore_session(
+        self,
+        target: AppTarget,
+        session_id: str,
+        criteria: list[Criterion],
+        *,
+        max_turns: int,
+        artifacts_dir: Path,
+        rubric_description: str,
+        instruction_override: str | None = None,
+    ) -> SessionEvidence:
+        del target, max_turns, rubric_description, instruction_override
+        shot = artifacts_dir / "step_01.png"
+        shot.write_bytes(_make_png())
+        ev = SessionEvidence(
+            session_id=session_id,
+            criterion_ids=[c.id for c in criteria],
+            artifacts_dir=str(artifacts_dir),
+            screenshots=[shot.name],
+        )
+        (artifacts_dir / "evidence.json").write_text(
+            ev.model_dump_json(), encoding="utf-8"
+        )
+        return ev
+
+
+class _BarrierJudge(MultimodalJudge):
+    """Judge stub with deterministic Event barriers for bounded-concurrency tests."""
+
+    def __init__(self, *, expected_peak: int = 3) -> None:
+        super().__init__("fake-judge")
+        self.active = 0
+        self.peak = 0
+        self._expected_peak = expected_peak
+        self._reached_peak = asyncio.Event()
+        self._wave_released = False
+
+    async def grade_criterion(
+        self,
+        criterion: Criterion,
+        evidence: SessionEvidence,
+        *,
+        rubric_description: str = "",
+        samples: int = 1,
+        shots: list[Path] | None = None,
+    ) -> tuple[CriterionVerdict, str]:
+        del rubric_description, samples, shots
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            if not self._wave_released:
+                if self.active >= self._expected_peak:
+                    self._wave_released = True
+                    self._reached_peak.set()
+                else:
+                    await asyncio.wait_for(self._reached_peak.wait(), timeout=2.0)
+            else:
+                await asyncio.sleep(0)
+        finally:
+            self.active -= 1
+        return (
+            CriterionVerdict(
+                criterion_id=criterion.id,
+                status="pass",
+                score=1.0,
+                weight=criterion.weight,
+                reason=f"ok {criterion.id}",
+                artifacts_dir=evidence.artifacts_dir,
+                shots_judged=["step_01.png"],
+            ),
+            "fake-judge-v1",
+        )
+
+
+def _parallel_rubric(count: int = 6) -> tuple[list[str], Rubric]:
+    ids = [f"c{i}" for i in range(count)]
+    rubric = Rubric(
+        sessions=[
+            SessionSpec(
+                id="s1",
+                description="test",
+                criteria=[Criterion(id=cid, description=f"Check {cid}") for cid in ids],
+            )
+        ]
+    )
+    return ids, rubric
+
+
+def test_judge_concurrency_bounds_and_preserves_order(tmp_path: Path) -> None:
+    """Concurrent judging enforces the semaphore bound and preserves rubric order in run_cua and rejudge_run."""
+    ids, rubric = _parallel_rubric()
+    target = AppTarget(kind="desktop", display=":99")
+    out_dir = tmp_path / "run"
+
+    judge = _BarrierJudge(expected_peak=3)
+    report = asyncio.run(
+        run_cua(
+            target,
+            rubric,
+            out_dir,
+            explorer=_ParallelExplorer(),
+            judge=judge,
+            policy=Policy(judge_concurrency=3),
+        )
+    )
+    assert [v.criterion_id for v in report.verdicts] == ids
+    assert judge.peak == 3
+    assert report.judge_model_resolved == "fake-judge-v1"
+
+    (out_dir / "reward-details.json").write_text(
+        report.model_dump_json(), encoding="utf-8"
+    )
+    rejudge_judge = _BarrierJudge(expected_peak=3)
+    rejudged = asyncio.run(
+        rejudge_run(out_dir, rubric, rejudge_judge, judge_concurrency=3)
+    )
+    assert [v.criterion_id for v in rejudged.verdicts] == ids
+    assert rejudge_judge.peak == 3
+
+
+def test_judge_concurrency_validation_and_cli_rejection(tmp_path: Path) -> None:
+    """Invalid judge_concurrency is rejected cleanly by Policy, rejudge_run, and CLI, while positional Policy stays intact."""
+    _, rubric = _parallel_rubric(2)
+    with pytest.raises(ValueError, match="judge_concurrency"):
+        Policy(judge_concurrency=0)
+    with pytest.raises(ValueError, match="judge_concurrency"):
+        asyncio.run(rejudge_run(tmp_path, rubric, _BarrierJudge(), judge_concurrency=0))
+
+    pos_policy = Policy(1, 1, 60)
+    assert pos_policy.timeout_s == 60
+    assert pos_policy.judge_concurrency == 4
+
+    for bad_argv in (
+        [
+            "run",
+            "--rubric",
+            str(tmp_path),
+            "--out-dir",
+            str(tmp_path / "o"),
+            "--explorer-model",
+            "m",
+            "--judge-concurrency",
+            "0",
+        ],
+        [
+            "rejudge",
+            "--run-dir",
+            str(tmp_path),
+            "--rubric",
+            str(tmp_path),
+            "--judge-model",
+            "m",
+            "--judge-concurrency",
+            "0",
+        ],
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main(bad_argv)
+        assert exc_info.value.code == 2
+
+
+def test_judge_concurrency_isolates_criterion_errors(tmp_path: Path) -> None:
+    """One failing criterion produces an error verdict while sibling criteria still pass in both run_cua and rejudge_run."""
+    ids, rubric = _parallel_rubric()
+    target = AppTarget(kind="desktop", display=":99")
+
+    class _FailingJudge(_BarrierJudge):
+        async def grade_criterion(
+            self,
+            criterion: Criterion,
+            evidence: SessionEvidence,
+            *,
+            rubric_description: str = "",
+            samples: int = 1,
+            shots: list[Path] | None = None,
+        ) -> tuple[CriterionVerdict, str]:
+            if criterion.id == "c3":
+                raise RuntimeError("boom on c3")
+            return await super().grade_criterion(
+                criterion,
+                evidence,
+                rubric_description=rubric_description,
+                samples=samples,
+                shots=shots,
+            )
+
+    out_dir = tmp_path / "run_err"
+    live_rep = asyncio.run(
+        run_cua(
+            target,
+            rubric,
+            out_dir,
+            explorer=_ParallelExplorer(),
+            judge=_FailingJudge(expected_peak=2),
+            policy=Policy(judge_concurrency=3),
+        )
+    )
+    assert [v.criterion_id for v in live_rep.verdicts] == ids
+    live_by_id = {v.criterion_id: v for v in live_rep.verdicts}
+    assert live_by_id["c3"].status == "error"
+    assert "boom on c3" in live_by_id["c3"].reason
+    assert all(live_by_id[cid].status == "pass" for cid in ids if cid != "c3")
+
+    (out_dir / "reward-details.json").write_text(
+        live_rep.model_dump_json(), encoding="utf-8"
+    )
+    rejudged = asyncio.run(
+        rejudge_run(
+            out_dir, rubric, _FailingJudge(expected_peak=2), judge_concurrency=3
+        )
+    )
+    assert [v.criterion_id for v in rejudged.verdicts] == ids
+    rej_by_id = {v.criterion_id: v for v in rejudged.verdicts}
+    assert rej_by_id["c3"].status == "error"
+    assert "boom on c3" in rej_by_id["c3"].reason
+    assert all(rej_by_id[cid].status == "pass" for cid in ids if cid != "c3")
+
+
+def test_rejudge_cancellation_stops_in_flight_judges(tmp_path: Path) -> None:
+    """Cancelling rejudge_run cancels in-flight concurrent judge tasks cleanly."""
+    _, rubric = _parallel_rubric()
+    target = AppTarget(kind="desktop", display=":99")
+    out_dir = tmp_path / "run_cancel"
+    report = asyncio.run(
+        run_cua(
+            target,
+            rubric,
+            out_dir,
+            explorer=_ParallelExplorer(),
+            judge=_BarrierJudge(expected_peak=3),
+            policy=Policy(judge_concurrency=3),
+        )
+    )
+    (out_dir / "reward-details.json").write_text(
+        report.model_dump_json(), encoding="utf-8"
+    )
+
+    entered = asyncio.Event()
+    started = 0
+    cancelled = 0
+
+    class _BlockingJudge(MultimodalJudge):
+        def __init__(self) -> None:
+            super().__init__("fake-judge")
+
+        async def grade_criterion(
+            self,
+            criterion: Criterion,
+            evidence: SessionEvidence,
+            *,
+            rubric_description: str = "",
+            samples: int = 1,
+            shots: list[Path] | None = None,
+        ) -> tuple[CriterionVerdict, str]:
+            nonlocal started, cancelled
+            del criterion, evidence, rubric_description, samples, shots
+            started += 1
+            if started >= 3:
+                entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled += 1
+                raise
+            raise AssertionError("unreachable")
+
+    async def _run_and_cancel() -> None:
+        task_run = asyncio.create_task(
+            rejudge_run(out_dir, rubric, _BlockingJudge(), judge_concurrency=3)
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        task_run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_run
+
+    asyncio.run(_run_and_cancel())
+    assert started == 3
+    assert cancelled == 3

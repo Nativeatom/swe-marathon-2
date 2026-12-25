@@ -10,7 +10,7 @@ import os
 import pwd
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -34,10 +34,32 @@ _SECRET_ENV_RE = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|LOGFIRE", re.IGNORECASE
 )
 _SAFE_LABEL_RE = re.compile(r"[^a-zA-Z0-9_-]+")
-_MAX_BASH_OUTPUT_BYTES = 10_000
+MAX_BASH_OUTPUT_BYTES = 10_000
 _MAX_JUDGED_COMMAND_CHARS = 2_000
-_USER_ENV_PASSTHROUGH = ("DISPLAY", "LANG", "LC_ALL", "TZ")
-_USER_PATH = "/usr/local/bin:/usr/bin:/bin"
+USER_ENV_PASSTHROUGH = ("DISPLAY", "LANG", "LC_ALL", "TZ")
+USER_PATH = "/usr/local/bin:/usr/bin:/bin"
+
+
+def parse_blocked_patterns(
+    entries: list[str] | tuple[str, ...],
+) -> list[tuple[str, str]]:
+    """Parse ``REGEX[::MESSAGE]`` bash block-pattern specs into ``(pattern, message)`` pairs.
+
+    Args:
+        entries: Raw CLI or stage-script ``--block-pattern`` strings. Entries
+            without ``::`` receive a default policy refusal message.
+
+    Returns:
+        List of ``(regex_pattern, refusal_message)`` tuples in input order.
+    """
+    out: list[tuple[str, str]] = []
+    for item in entries:
+        if "::" in item:
+            pat, msg = item.split("::", 1)
+            out.append((pat, msg))
+        else:
+            out.append((item, "blocked by verifier bash policy"))
+    return out
 
 
 class SessionDeadError(RuntimeError):
@@ -252,6 +274,7 @@ class BashPolicy:
     judge_output_patterns: list[str] = field(default_factory=list)
     judge_output_max_chars: int = 4000
     user: str | None = None
+    runner: Callable[[str, float], Awaitable[BashResult]] | None = None
 
     def __post_init__(self) -> None:
         for pattern in self.judge_output_patterns:
@@ -345,14 +368,40 @@ def user_command(user: str, command: str) -> tuple[list[str], dict[str, str], st
         command,
     ]
     env = {
-        "PATH": _USER_PATH,
+        "PATH": USER_PATH,
         "HOME": account.pw_dir,
         "USER": account.pw_name,
         "LOGNAME": account.pw_name,
     }
-    env.update({k: os.environ[k] for k in _USER_ENV_PASSTHROUGH if k in os.environ})
+    env.update({k: os.environ[k] for k in USER_ENV_PASSTHROUGH if k in os.environ})
     cwd = account.pw_dir if Path(account.pw_dir).is_dir() else "/"
     return argv, env, cwd
+
+
+def truncate_bash_output(
+    raw_out: bytes, raw_err: bytes, return_code: int
+) -> BashResult:
+    """Decode raw bash output streams and enforce the per-stream byte cap.
+
+    Args:
+        raw_out: Raw stdout bytes captured from a shell command.
+        raw_err: Raw stderr bytes captured from a shell command.
+        return_code: Process exit code returned by the command.
+
+    Returns:
+        A ``BashResult`` with UTF-8 decoded streams capped at
+        ``MAX_BASH_OUTPUT_BYTES`` bytes each and ``truncated=True`` when either
+        stream exceeded that cap.
+    """
+    truncated = (
+        len(raw_out) > MAX_BASH_OUTPUT_BYTES or len(raw_err) > MAX_BASH_OUTPUT_BYTES
+    )
+    return BashResult(
+        stdout=raw_out[:MAX_BASH_OUTPUT_BYTES].decode("utf-8", errors="replace"),
+        stderr=raw_err[:MAX_BASH_OUTPUT_BYTES].decode("utf-8", errors="replace"),
+        return_code=return_code,
+        truncated=truncated,
+    )
 
 
 async def run_guarded_bash(
@@ -362,11 +411,37 @@ async def run_guarded_bash(
     timeout_s: float | None = None,
     cwd: str | None = None,
 ) -> BashResult:
-    """Run a shell command under `policy` with scrubbed credentials and bounded output."""
+    """Run a shell command under ``policy`` with scrubbed credentials and bounded output.
+
+    Args:
+        command: Shell command string to execute.
+        policy: Guardrails controlling allow/block patterns, optional privilege
+            drop (`user`), custom isolated `runner`, and default timeout.
+        timeout_s: Optional timeout override in seconds; defaults to
+            ``policy.default_timeout_s``.
+        cwd: Optional working directory override; defaults to ``policy.cwd``.
+
+    Returns:
+        Captured command output and exit code, or a refused ``BashResult``
+        (exit code 126) when blocked by ``policy.check``.
+
+    Raises:
+        ValueError: ``policy.runner`` is combined with host-side ``user``,
+            ``cwd``, or ``extra_env`` settings.
+        RuntimeError: ``policy.user`` is set but cannot be used on this host.
+    """
     effective_cwd = cwd or policy.cwd
     refusal = policy.check(command, effective_cwd)
     if refusal is not None:
         return BashResult(stdout="", stderr=refusal, return_code=126, refused=True)
+
+    limit = timeout_s if timeout_s is not None else policy.default_timeout_s
+    if policy.runner is not None:
+        if policy.user is not None or effective_cwd or policy.extra_env:
+            raise ValueError(
+                "Isolated runner manages its own user, directory and environment"
+            )
+        return await policy.runner(command, limit)
 
     if policy.user is not None:
         problem = policy.user_problem()
@@ -388,7 +463,6 @@ async def run_guarded_bash(
             cwd=effective_cwd,
             env=clean_subprocess_env(policy.extra_env),
         )
-    limit = timeout_s if timeout_s is not None else policy.default_timeout_s
     try:
         raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=limit)
     except TimeoutError:
@@ -400,14 +474,8 @@ async def run_guarded_bash(
             return_code=124,
         )
 
-    truncated = (
-        len(raw_out) > _MAX_BASH_OUTPUT_BYTES or len(raw_err) > _MAX_BASH_OUTPUT_BYTES
-    )
-    stdout = raw_out[:_MAX_BASH_OUTPUT_BYTES].decode("utf-8", errors="replace")
-    stderr = raw_err[:_MAX_BASH_OUTPUT_BYTES].decode("utf-8", errors="replace")
-    return BashResult(
-        stdout=stdout,
-        stderr=stderr,
-        return_code=proc.returncode if proc.returncode is not None else -1,
-        truncated=truncated,
+    return truncate_bash_output(
+        raw_out,
+        raw_err,
+        proc.returncode if proc.returncode is not None else -1,
     )

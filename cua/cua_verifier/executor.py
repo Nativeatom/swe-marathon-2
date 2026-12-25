@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 import shutil
+import ssl
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
+
 from cua_verifier.explorer import CuaExplorer
-from cua_verifier.judge import MultimodalJudge, aggregate_verdicts, majority_decided
+from cua_verifier.judge import (
+    MultimodalJudge,
+    aggregate_verdicts,
+    grade_items_bounded,
+    majority_decided,
+)
 from cua_verifier.schema import (
     Criterion,
     CriterionVerdict,
@@ -40,6 +47,13 @@ _TRANSIENT_MARKERS = (
     "Overloaded",
     "Server disconnected",
     "Connection reset",
+    "SSLError",
+    "TLSV1",
+    "EOF occurred in violation of protocol",
+    "ConnectError",
+    "RemoteProtocolError",
+    "ReadError",
+    "WriteError",
 )
 _TRANSIENT_STATUS_RE = re.compile(r"(?<!:)\b(?:429|502|503|529)\b")
 _RATE_LIMIT_MARKERS = ("RateLimitError", "ModelRateLimitError", "rate_limit")
@@ -66,14 +80,36 @@ class RetryPolicy:
     transient_backoff_s: float = 15.0
 
     def is_transient(self, exc: Exception) -> bool:
-        if isinstance(exc, _NON_RETRYABLE_TYPES):
-            return False
-        if isinstance(exc, (TimeoutError, SessionDeadError)):
-            return True
-        text = f"{type(exc).__name__}: {exc}"
-        return any(marker in text for marker in _TRANSIENT_MARKERS) or bool(
-            _TRANSIENT_STATUS_RE.search(text)
-        )
+        """Return True when ``exc`` or a linked cause represents a retryable transient failure.
+
+        Inspects the full ``__cause__``/``__context__`` chain first so non-retryable
+        errors (such as TLS certificate verification failures wrapped inside
+        ``httpx.ConnectError``) are never retried.
+        """
+        chain: list[BaseException] = []
+        seen: set[int] = set()
+        cur: BaseException | None = exc
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            chain.append(cur)
+            cur = cur.__cause__ or cur.__context__
+        for item in chain:
+            if isinstance(item, (*_NON_RETRYABLE_TYPES, ssl.SSLCertVerificationError)):
+                return False
+            if "CERTIFICATE_VERIFY_FAILED" in str(item):
+                return False
+        for item in chain:
+            if isinstance(
+                item,
+                (TimeoutError, SessionDeadError, ssl.SSLError, httpx.TransportError),
+            ):
+                return True
+            text = f"{type(item).__name__}: {item}"
+            if any(marker in text for marker in _TRANSIENT_MARKERS) or bool(
+                _TRANSIENT_STATUS_RE.search(text)
+            ):
+                return True
+        return False
 
     def delay_for(self, exc: Exception, attempt: int) -> float:
         text = f"{type(exc).__name__}: {exc}"
@@ -101,6 +137,7 @@ class Policy:
     - `unmeasured`: what a criterion still `insufficient_evidence` after the reruns does to the
       reward: `fail` scores it as judged; `exclude` leaves it out of the weighted mean, and more
       than `max_unmeasured_weight` of the rubric weight left out is an infrastructure error.
+    - `judge_concurrency`: maximum criteria judged concurrently per rollout (default 4, >= 1).
     """
 
     samples: int = 1
@@ -112,12 +149,15 @@ class Policy:
     defect_reruns: int = 0
     unmeasured: Literal["fail", "exclude"] = "fail"
     max_unmeasured_weight: float = 0.15
+    judge_concurrency: int = 4
 
     def __post_init__(self) -> None:
         if self.samples < 1:
             raise ValueError("Policy.samples must be >= 1")
         if self.judge_samples < 1:
             raise ValueError("Policy.judge_samples must be >= 1")
+        if self.judge_concurrency < 1:
+            raise ValueError("Policy.judge_concurrency must be >= 1")
         if self.evidence_reruns < 0:
             raise ValueError("Policy.evidence_reruns must be >= 0")
         if self.defect_reruns < 0:
@@ -171,6 +211,38 @@ def _error_verdict(
     )
 
 
+async def _grade_criteria(
+    criteria: list[Criterion],
+    evidence: SessionEvidence,
+    judge: MultimodalJudge,
+    *,
+    rubric_description: str,
+    session_dir: Path,
+    policy: Policy,
+) -> tuple[list[CriterionVerdict], str | None]:
+    """Grade all criteria in one rollout with bounded concurrency, preserving rubric order.
+
+    Per-criterion exceptions are converted into ``status="error"`` verdicts so
+    a single failure does not discard sibling verdicts.
+    """
+
+    async def _grade_one(criterion: Criterion) -> tuple[CriterionVerdict, str | None]:
+        c_started = time.monotonic()
+        try:
+            return await judge.grade_criterion(
+                criterion,
+                evidence,
+                rubric_description=rubric_description,
+                samples=policy.judge_samples,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error_verdict(criterion, exc, c_started, session_dir), None
+
+    return await grade_items_bounded(
+        criteria, _grade_one, concurrency=policy.judge_concurrency
+    )
+
+
 async def _run_explorer_session_once(
     target: AppTarget,
     explorer: CuaExplorer,
@@ -219,21 +291,14 @@ async def _run_explorer_session_once(
             None,
         )
 
-    verdicts: list[CriterionVerdict] = []
-    judge_resolved: str | None = None
-    for criterion in criteria:
-        c_started = time.monotonic()
-        try:
-            verdict, resolved = await judge.grade_criterion(
-                criterion,
-                evidence,
-                rubric_description=rubric_description,
-                samples=policy.judge_samples,
-            )
-            judge_resolved = resolved
-            verdicts.append(verdict)
-        except Exception as exc:  # noqa: BLE001
-            verdicts.append(_error_verdict(criterion, exc, c_started, session_dir))
+    verdicts, judge_resolved = await _grade_criteria(
+        criteria,
+        evidence,
+        judge,
+        rubric_description=rubric_description,
+        session_dir=session_dir,
+        policy=policy,
+    )
     return evidence, verdicts, judge_resolved
 
 
@@ -376,9 +441,7 @@ async def run_cua(
     cfg = policy or Policy()
     traces_dir = out_dir / "cua_traces"
     traces_dir.mkdir(parents=True, exist_ok=True)
-    rubric_sha = hashlib.sha256(rubric.model_dump_json().encode("utf-8")).hexdigest()[
-        :12
-    ]
+    rubric_sha = rubric.sha256
 
     all_verdicts: list[CriterionVerdict] = []
     all_sessions: list[SessionEvidence] = []

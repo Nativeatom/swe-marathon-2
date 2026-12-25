@@ -29,7 +29,7 @@ jobs:
           PYDANTIC_AI_NO_BANNER: "1"
         run: |
           uv run --project cua --frozen playwright install --with-deps chromium
-          uv run --project cua --frozen pytest -v cua/tests/test_runtime.py
+          uv run --project cua --frozen python -m pytest -v cua/tests/
 
   release:
     needs: test

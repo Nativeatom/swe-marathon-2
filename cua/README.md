@@ -40,6 +40,7 @@ A screenshot of three tabs alone cannot prove the shortcut works.
 | When | What to do | What you get |
 | --- | --- | --- |
 | Designing a check | Ask your coding agent to use [cua-qa](../resources/skills/cua-qa/SKILL.md) on the task and reference app. | A workflow, expected effect and concrete ways to test it. |
+| Task-level QA | Run [`task-verify check`](cua_verifier/qa/README.md) (`task-verify check <task>`). | Unified preflight, code audit, coverage/desktop review, and CUA calibration in one report. |
 | Before upload | Ask for [local-qa](../resources/skills/local-qa/SKILL.md). Audit A includes the GUI review. | One report covering alignment, defects, adversarial attempts and gaps. |
 | During a trial | The [task launcher](../tasks/static/app_clone/openscad-rebuild/tests/cua/cua_stage.sh) calls `cua-verify run`. | Traces, criterion verdicts and a CUA score. |
 | After a trial | Ask for [cua-qa on the graded build](#review-a-trial), even if it earned full credit. | Which decisions the evidence supports and what to retest. |
@@ -218,6 +219,8 @@ If the switch fails, verification stops with an infrastructure error.
 - `--samples N` runs up to N rollouts per session. `--judge-samples N`
   collects up to N votes per criterion on the same evidence. Both default
   to one and stop early when a majority decides the result.
+- `--judge-concurrency N` caps how many criteria are judged in parallel
+  within a session (or during `rejudge`). Defaults to `4`.
 - `--evidence-reruns N` retries only criteria marked `insufficient_evidence`.
   The new verdict replaces the previous one.
 - `--defect-reruns N` retests non-negated criteria marked `app_defect`.
@@ -326,5 +329,5 @@ uv run --project cua --frozen cua-verify rejudge \
 
 ```bash
 uv sync --project cua
-PYDANTIC_AI_NO_BANNER=1 uv run --project cua pytest -v cua/tests/test_runtime.py
+PYDANTIC_AI_NO_BANNER=1 uv run --project cua --frozen python -m pytest -v cua/tests/
 ```
