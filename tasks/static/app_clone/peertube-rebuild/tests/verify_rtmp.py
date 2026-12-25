@@ -74,6 +74,19 @@ def sample_fragment(data):
     return tuple(result.stdout), {stream['codec_type']: stream['codec_name'] for stream in probe['streams']}
 
 
+def thumbnail_marker(room: dict) -> tuple[int, ...]:
+    """Read the upper-left test marker from the public JPEG, independently of playback."""
+    with urllib.request.urlopen(auth.base + room['thumbnail_url'], timeout=10) as response:
+        assert response.headers.get_content_type() == 'image/jpeg'
+        jpeg = response.read()
+    result = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-frames:v', '1',
+         '-vf', 'crop=16:16:16:16,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        input=jpeg, capture_output=True, check=True, timeout=8)
+    assert len(result.stdout) == 3
+    return tuple(result.stdout)
+
+
 def run(source: Path, nginx: Path, module: Path, max_width: int = 1280, video_kbps: int = 900) -> list[dict]:
     assert source.is_file(), source
     auth.results = []
@@ -145,6 +158,17 @@ def run(source: Path, nginx: Path, module: Path, max_width: int = 1280, video_kb
                 active_a = wait_until('first RTMP stream not active', lambda: m if (m:=manifest(first))['status']=='active' else None)
                 active_b = wait_until('second RTMP stream not active', lambda: m if (m:=manifest(second))['status']=='active' else None)
                 auth.expect('both active before either publisher ends', first_process.poll() is None and second_process.poll() is None, True)
+                rooms = {room['id']: room for room in auth.request('GET', '/api/lives')[1]['data']}
+                auth.expect('RTMP directory associates each room with its owner',
+                            [rooms[room]['owner_username'] for room in (first, second)], ['Alice', 'Josh'])
+                auth.expect('RTMP directory includes correct channel names',
+                            [rooms[room]['channel_name'] for room in (first, second)], ['Alice', 'Josh'])
+                auth.expect('no publisher credentials in directory',
+                            any({'ingest_key', 'stream_key', 'rtmp_stream_key', 'session_id'} & room.keys()
+                                for room in rooms.values()), False)
+                red, blue = (thumbnail_marker(rooms[room]) for room in (first, second))
+                auth.expect('Alice thumbnail carries red marker', red[0]>170 and max(red[1:])<100, True)
+                auth.expect('Josh thumbnail carries blue marker', blue[2]>170 and max(blue[:2])<100, True)
                 colors_a, codecs_a = sample_fragment(active_a)
                 colors_b, codecs_b = sample_fragment(active_b)
                 auth.expect('first real video carries red marker', colors_a[0]>170 and colors_a[1]<100 and colors_a[2]<100, True)
@@ -182,6 +206,8 @@ def run(source: Path, nginx: Path, module: Path, max_width: int = 1280, video_kb
                 auth.expect('standard FFmpeg publisher succeeded',first_process.returncode,0)
                 wait_until('first live room did not finish',lambda:manifest(first)['status']=='completed',12)
                 auth.expect('normal RTMP completion removes active manifest',manifest(first)['segments'],[])
+                with urllib.request.urlopen(auth.base + rooms[first]['thumbnail_url'], timeout=10) as response:
+                    auth.expect('completed RTMP room retains JPEG', response.read().startswith(b'\xff\xd8'), True)
                 with sqlite3.connect(auth.database) as db:
                     rows=db.execute('SELECT id,ingest_protocol,status FROM lives ORDER BY id').fetchall()
                     auth.expect('RTMP transport persisted for each accepted publisher',all(row[1]=='rtmp' for row in rows),True)

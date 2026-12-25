@@ -8,6 +8,7 @@ const state = {
   videos: [],
   following: [],
   liveId: null,
+  liveDirectory: null,
   selected: null,
   videoInteractions: null,
   videoInteractionRequest: 0,
@@ -53,6 +54,9 @@ async function api(path, options = {}) {
 /** Select one workspace panel and update navigation. @param {string} name @returns {void} */
 function showView(name) {
   if (name !== "liveWatch" && state.liveId !== null) closeLive();
+  if (name !== "lives") state.liveDirectory = null;
+  if (name === "lives") history.replaceState(null, "", "/lives");
+  else if (location.pathname === "/lives") history.replaceState(null, "", "/app");
   if (name !== "watch") element("player").pause();
   for (const view of ["browse", "watch", "channel", "upload", "lives", "following", "liveWatch"]) element(`${view}View`).hidden = view !== name;
   document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
@@ -180,7 +184,7 @@ async function loadChannel(id) {
   localStorage.setItem("peertube_local_channel", String(id));
   element("channelInput").value = String(id);
   renderChannel();
-  await Promise.all([refreshVideos(), refreshLives()]);
+  await refreshVideos();
 }
 
 /** Build a video card without inserting untrusted title text as HTML. @param {object} video @returns {HTMLElement} */
@@ -219,21 +223,40 @@ async function refreshVideos() {
   renderVideos();
 }
 
-/** Fetch live metadata for the selected channel and draw a simple list. @returns {Promise<void>} */
+/** Show the public directory even when the viewer arrived by a direct room link. */
 async function refreshLives() {
   const target = element("liveList");
-  if (!state.channel) { target.textContent = "No channel selected."; return; }
-  const result = await api(`/api/channels/${state.channel.id}/lives`);
-  target.replaceChildren();
-  if (!result.data.length) { target.textContent = "No live records in this channel."; return; }
-  for (const live of result.data) {
-    const item = node("div", "", "live-item");
-    item.append(node("strong", live.title), node("small", `ID ${live.id} · ${live.status}`));
-    const watch = node("button", "Open live stream", "button subtle");
-    watch.addEventListener("click", () => openLive(live.id));
-    item.append(watch);
-    target.append(item);
+  const result = await api("/api/lives");
+  const snapshot = JSON.stringify(result.data);
+  if (snapshot === state.liveDirectory) return;
+  state.liveDirectory = snapshot;
+  if (!result.data.length) {
+    target.textContent = "No live streams yet.";
+    return;
   }
+  const previous = new Map(Array.from(target.children, card => [card.dataset.liveId, card]));
+  const cards = result.data.map(live => {
+    const card = node("button", "", "video-card live-item");
+    card.type = "button";
+    card.dataset.liveId = live.id;
+    const preview = node("div", "", "thumb");
+    preview.append(node("span", "▶", "thumb-placeholder"));
+    if (live.thumbnail_url) {
+      const old = previous.get(String(live.id));
+      const image = (live.status !== "active" && old?.querySelector("img")) || document.createElement("img");
+      image.alt = "";
+      image.loading = "lazy";
+      image.onerror = () => image.remove();
+      if (image.getAttribute("src") !== live.thumbnail_url) image.src = live.thumbnail_url;
+      preview.append(image);
+    }
+    preview.append(node("span", live.status === "active" ? "LIVE" : live.status, "thumb-status " + live.status));
+    card.append(preview, node("div", live.title, "video-title"),
+      node("div", "@" + live.owner_username + " · " + live.channel_name, "video-subtitle"));
+    card.addEventListener("click", () => openLive(live.id));
+    return card;
+  });
+  target.replaceChildren(...cards);
 }
 
 /** Release any private media Blob URL before changing the selected video. @returns {void} */
@@ -558,11 +581,15 @@ async function initialize() {
   setupLiveUI();
   const livePath = location.pathname.match(/^\/live\/([1-9][0-9]*)$/);
   if (livePath) await openLive(Number(livePath[1]));
+  else if (location.pathname === "/lives") {
+    showView("lives");
+    await refreshLives();
+  }
   state.refreshTimer = setInterval(async () => {
     if (document.hidden) return;
     try {
       if (state.channel && !element("browseView").hidden) await refreshVideos();
-      if (state.channel && !element("livesView").hidden) await refreshLives();
+      if (!element("livesView").hidden) await refreshLives();
       if (state.selected && !element("watchView").hidden) {
         if (state.selected.status === "ready" && !state.videoInteractionBusy) await refreshVideoInteractions();
         else if (!["ready", "failed"].includes(state.selected.status)) {

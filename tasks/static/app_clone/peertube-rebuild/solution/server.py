@@ -233,6 +233,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     ui_files = {
         '/': ('index.html', 'text/html; charset=utf-8'),
         '/app': ('index.html', 'text/html; charset=utf-8'),
+        '/lives': ('index.html', 'text/html; charset=utf-8'),
         '/app/app.css': ('app.css', 'text/css; charset=utf-8'),
         '/app/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     }
@@ -244,7 +245,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         filename, content_type = ui_files[path]
         return 200, (content_type, (Path(__file__).parent / 'ui' / filename).read_bytes())
     live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated,
-                              server.rtmp_gateway.port if server.rtmp_gateway else None)
+                              server.rtmp_gateway.port if server.rtmp_gateway else None, server.viewers)
     if live_result is not None:
         return live_result
     interaction_result = video_interactions(db, method, path, body, token)
@@ -572,6 +573,7 @@ if __name__ == '__main__':
     server.media_root = Path(args.db).resolve().with_suffix('.media')
     server.media_root.mkdir(exist_ok=True)
     server.pool = ThreadPoolExecutor(max_workers=2)
+    server.viewers = live.Viewers()
     server.rtmp_gateway = None
     if args.rtmp_port is not None:
         if not 1 <= args.rtmp_port <= 65535:

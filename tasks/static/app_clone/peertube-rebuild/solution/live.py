@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import subprocess
 import time
+import threading
 from pathlib import Path
 
 
@@ -18,6 +19,44 @@ class LiveError(Exception):
 TIMEOUT = 20  # seconds without publisher progress before marking a stream failed
 WINDOW = 6    # complete segments available to a viewer
 MAX_SEGMENT = 16 * 1024 * 1024
+
+
+class Viewers:
+    """Track active player instances in memory, including anonymous viewers."""
+    TTL = 12
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rooms = {}
+
+    def update(self, room, method, body):
+        if method == 'POST':
+            if (set(body) != {'viewer_id', 'watching'} or not isinstance(body['viewer_id'], str)
+                    or not re.fullmatch(r'[a-f0-9]{32}', body['viewer_id'])
+                    or type(body['watching']) is not bool):
+                raise LiveError(400, 'Invalid viewer heartbeat')
+        elif method != 'GET':
+            raise LiveError(404, 'Not found')
+        with self.lock:
+            now = time.monotonic()
+            for live_id, players in list(self.rooms.items()):
+                for viewer_id, expires in list(players.items()):
+                    if expires <= now:
+                        del players[viewer_id]
+                if not players:
+                    del self.rooms[live_id]
+            live_id = room['id']
+            if room['status'] != 'active':
+                self.rooms.pop(live_id, None)
+                return {'viewers': 0}
+            players = self.rooms.get(live_id, {})
+            if method == 'POST':
+                if body['watching']:
+                    players[body['viewer_id']] = now + self.TTL
+                    self.rooms[live_id] = players
+                else:
+                    players.pop(body['viewer_id'], None)
+            return {'viewers': len(players)}
 
 
 def initialize(db_path: str) -> None:
@@ -50,10 +89,16 @@ def expire(db: sqlite3.Connection) -> None:
     db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher stopped sending media' WHERE status IN ('starting','active') AND last_activity<?", (now, now-TIMEOUT))
 
 
+LIVE_QUERY = """SELECT lives.*, channels.owner_id, channels.name AS channel_name,
+    users.username AS owner_username FROM lives
+    JOIN channels ON channels.id=lives.channel_id
+    JOIN users ON users.id=channels.owner_id"""
+
+
 def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
     """Retrieve one live resource; expire stale active sessions first."""
     expire(db)
-    row = db.execute('SELECT lives.*,channels.owner_id FROM lives JOIN channels ON channels.id=lives.channel_id WHERE lives.id=?', (live_id,)).fetchone()
+    row = db.execute(LIVE_QUERY + ' WHERE lives.id=?', (live_id,)).fetchone()
     if row is None:
         raise LiveError(404, 'Live stream not found')
     return row
@@ -61,8 +106,9 @@ def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
 
 def public(row: sqlite3.Row) -> dict:
     """Expose metadata without publisher credentials or session secrets."""
-    result = {name: row[name] for name in ('id','channel_id','title','owner_id','status','created_at','started_at','ended_at','error')}
+    result = {name: row[name] for name in ('id','channel_id','title','owner_id','owner_username','channel_name','status','created_at','started_at','ended_at','error')}
     result['watch_url'] = f'/live/{row["id"]}'
+    result['thumbnail_url'] = f'/api/lives/{row["id"]}/thumbnail' if row['started_at'] is not None else None
     return result
 
 
@@ -72,11 +118,49 @@ def create(db: sqlite3.Connection, channel_id: int, title: str) -> dict:
     return public(resource(db,cursor.lastrowid))
 
 
-def listing(db: sqlite3.Connection, channel_id: int) -> list[dict]:
-    """Return public metadata for one channel, including current lifecycle status."""
+def listing(db: sqlite3.Connection, channel_id: int | None = None) -> list[dict]:
+    """List all rooms, or retain the original channel-scoped listing."""
     expire(db)
-    rows = db.execute('SELECT lives.*,channels.owner_id FROM lives JOIN channels ON channels.id=lives.channel_id WHERE channel_id=? ORDER BY lives.id',(channel_id,)).fetchall()
+    if channel_id is None:
+        rows = db.execute(LIVE_QUERY + " ORDER BY (lives.status='active') DESC, lives.id DESC")
+    else:
+        rows = db.execute(LIVE_QUERY + ' WHERE channel_id=? ORDER BY lives.id', (channel_id,))
     return [public(row) for row in rows]
+
+
+def thumbnail(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> tuple:
+    """Cache one JPEG per room from published media, including older completed rooms."""
+    if row['started_at'] is None:
+        raise LiveError(404, 'No live thumbnail available')
+    directory = root / str(row['id']) / row['session_id']
+    image = directory / 'thumbnail.jpg'
+    if image.exists() and row['last_activity'] - image.stat().st_mtime < WINDOW * 2:
+        return 'image/jpeg', image
+    segment = db.execute('SELECT MAX(sequence) FROM live_segments WHERE live_id=?', (row['id'],)).fetchone()[0]
+    if segment is None:
+        raise LiveError(404, 'No live thumbnail available')
+    # Release the expiry transaction before decoding a frame.
+    db.commit()
+    try:
+        data = (directory / 'init.mp4').read_bytes() + (directory / f'seg-{segment}.m4s').read_bytes()
+        frame = subprocess.run([
+            'ffmpeg', '-v', 'error', '-protocol_whitelist', 'pipe', '-f', 'mov', '-i', 'pipe:0',
+            '-map', '0:v:0', '-vf', 'thumbnail=24,scale=480:-2', '-frames:v', '1',
+            '-threads', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'
+        ], input=data, capture_output=True, check=True, timeout=5).stdout
+        if frame:
+            temporary = directory / f'.{secrets.token_hex(8)}.jpg'
+            try:
+                temporary.write_bytes(frame)
+                temporary.replace(image)
+            finally:
+                temporary.unlink(missing_ok=True)
+    except (OSError, subprocess.SubprocessError):
+        # A decoder failure must not interrupt publication or remove the previous preview.
+        pass
+    if not image.is_file():
+        raise LiveError(404, 'No live thumbnail available')
+    return 'image/jpeg', image
 
 
 def authorize_publisher(row: sqlite3.Row, key: str) -> None:
@@ -194,15 +278,24 @@ def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     return result
 
 
-def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated, rtmp_port: int | None = None) -> tuple | None:
+def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated, rtmp_port: int | None = None, viewers: Viewers | None = None) -> tuple | None:
     """Dispatch live metadata, lifecycle, media, and comment/vote endpoints."""
+    if method == 'GET' and path == '/api/lives':
+        return 200, {'data': listing(db)}
     match=re.fullmatch(r'/api/lives/([1-9][0-9]*)(?:/(.*))?',path)
     if not match:
         return None
     live_id=int(match[1]); action=match[2] or ''
     row=resource(db,live_id)
+    if action == 'viewers' and viewers is not None:
+        return 200, viewers.update(row, method, body)
     if method=='GET' and action=='':
-        return 200,public(row)
+        result = public(row)
+        if viewers is not None:
+            result.update(viewers.update(row, 'GET', {}))
+        return 200,result
+    if method=='GET' and action=='thumbnail':
+        return 200, thumbnail(db, root, row)
     if method=='GET' and action=='credentials':
         if authenticated(db,token)!=row['owner_id']:
             raise LiveError(403,'Owner required')

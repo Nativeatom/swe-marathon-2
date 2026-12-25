@@ -55,6 +55,13 @@ def run(source: Path) -> list[dict]:
                 other_key=auth.request('GET',f'/api/lives/{other["id"]}/credentials',token=alice)[1]['stream_key']
                 auth.expect('independent stream credentials',key!=other_key,True)
                 auth.expect('wrong publisher key denied',auth.request('POST',path+'/ingest/start',{},other_key)[0],403)
+                josh_channel = auth.request('POST','/api/channels',{'name':'Josh Live'},josh)[1]['id']
+                josh_room = auth.request('POST',f'/api/channels/{josh_channel}/lives',{'title':'Josh room'},josh)[1]
+                directory = auth.request('GET','/api/lives')[1]['data']
+                auth.expect('directory includes both channels', {r['owner_username'] for r in directory}, {'Alice','Josh'})
+                auth.expect('channel listing remains scoped', auth.request('GET',creation)[1]['data'], [room,other])
+                auth.expect('offline preview absent', josh_room['thumbnail_url'], None)
+                auth.expect('offline thumbnail unavailable', auth.request('GET',path+'/thumbnail')[0],404)
                 auth.expect('offline has no media',auth.request('GET',path+'/manifest')[1]['segments'],[])
                 auth.expect('offline comments rejected',auth.request('POST',path+'/comments',{'text':'not active'},bob)[0],409)
                 env=os.environ.copy();env['PEERTUBE_STREAM_KEY']=key
@@ -68,6 +75,23 @@ def run(source: Path) -> list[dict]:
                 auth.expect('active reports available media',manifest['status'],'active')
                 auth.expect('real media fragments',len(manifest['segments'])>0,True)
                 active_room=auth.request('GET',path)[1]
+                active_directory = auth.request('GET','/api/lives')[1]['data']
+                auth.expect('active room first in directory', active_directory[0]['id'], live_id)
+                auth.expect('room initially has no viewers', active_room['viewers'], 0)
+                viewers = path + '/viewers'
+                heartbeat = {'viewer_id': 'a'*32, 'watching': True}
+                auth.expect('first player counted', auth.request('POST', viewers, heartbeat)[1]['viewers'], 1)
+                auth.expect('duplicate heartbeat is idempotent', auth.request('POST', viewers, heartbeat)[1]['viewers'], 1)
+                auth.expect('independent player counted', auth.request('POST', viewers, heartbeat | {'viewer_id':'b'*32})[1]['viewers'], 2)
+                auth.expect('other room unaffected', auth.request('GET', f'/api/lives/{other["id"]}/viewers')[1]['viewers'], 0)
+                auth.expect('invalid heartbeat rejected', auth.request('POST', viewers, {'viewer_id':'invalid','watching': True})[0],400)
+                auth.expect('player leaves immediately', auth.request('POST', viewers, heartbeat | {'watching': False})[1]['viewers'], 1)
+                auth.expect('remaining viewer visible to other clients', auth.request('GET', viewers)[1]['viewers'], 1)
+                auth.expect('thumbnail uses public room ID', active_room['thumbnail_url'], path+'/thumbnail')
+                with urllib.request.urlopen(auth.base + active_room['thumbnail_url'], timeout=10) as response:
+                    preview = response.read()
+                    auth.expect('live thumbnail content type',response.headers.get_content_type(),'image/jpeg')
+                auth.expect('live thumbnail contains JPEG',preview.startswith(b'\xff\xd8') and preview.endswith(b'\xff\xd9'),True)
                 auth.expect('active live has no known end',active_room['ended_at'],None)
                 auth.expect('no total stream duration or full source URL',bool({'duration','total_duration','source_url'} & active_room.keys()),False)
                 auth.expect('rolling manifest only contains published segments',0<len(manifest['segments'])<=6,True)
@@ -106,10 +130,14 @@ def run(source: Path) -> list[dict]:
                 auth.expect('unvote',auth.request('DELETE',path+'/upvote',token=bob)[1]['upvotes'],1)
                 publisher.wait(timeout=30)
                 auth.expect('publisher succeeded',publisher.returncode,0)
+                auth.expect('abandoned viewer expires', auth.request('GET', viewers)[1]['viewers'], 0)
                 auth.expect('live completed',auth.request('GET',path)[1]['status'],'completed')
+                auth.expect('completed room ignores viewer heartbeat', auth.request('POST', viewers, heartbeat)[1]['viewers'], 0)
                 auth.expect('completed stream cannot start again',auth.request('POST',path+'/ingest/start',{},key)[0],409)
                 auth.expect('completed stream does not expose stale media',auth.request('GET',path+'/manifest')[1]['segments'],[])
                 process.terminate();process.wait(timeout=5);process=auth.start()
+                with urllib.request.urlopen(auth.base + path + '/thumbnail', timeout=10) as response:
+                    auth.expect('completed thumbnail persists after restart', response.read().startswith(b'\xff\xd8'),True)
                 auth.expect('completed metadata persists',auth.request('GET',path)[1]['status'],'completed')
                 auth.expect('comments and vote count persist',auth.request('GET',path+'/interactions',token=josh)[1]['upvotes'],1)
             except Exception:

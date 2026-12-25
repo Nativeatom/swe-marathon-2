@@ -3,8 +3,60 @@
 /** Playback state for a single room; no saved viewer timestamp is used. */
 const livePlayback = { generation: 0, timer: null, source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null, voted: false };
 
+/** Count each playing tab once, and expire abandoned sessions on the server. */
+const viewerBridge = document.currentScript.dataset.viewerBridge;
+let viewer = null;
+
+function showViewerCount(count) {
+  const label = count === null ? "Viewers unavailable" : count + (count === 1 ? " viewer" : " viewers");
+  if (element("liveViewers").textContent !== label) element("liveViewers").textContent = label;
+}
+
+function leaveViewer() {
+  if (!viewer) return;
+  clearInterval(viewer.timer);
+  if (viewer.watching) {
+    navigator.sendBeacon(viewer.url, JSON.stringify({viewer_id: viewer.id, watching: false}));
+  }
+  viewer = null;
+  showViewerCount(0);
+}
+
+function startViewer(room) {
+  const origin = room.viewers === undefined ? viewerBridge : "";
+  const current = {
+    id: crypto.randomUUID().replaceAll("-", ""),
+    url: origin + "/api/lives/" + room.id + "/viewers",
+    watching: false,
+    request: 0,
+  };
+  viewer = current;
+  async function heartbeat() {
+    if (current !== viewer) return;
+    const player = element("livePlayer");
+    const watching = !player.paused && !player.hidden && player.readyState >= 2;
+    const method = watching || current.watching ? "POST" : "GET";
+    current.watching = watching;
+    const request = ++current.request;
+    try {
+      const response = await fetch(current.url, {
+        method, cache: "no-store", signal: AbortSignal.timeout(5000),
+        body: method === "POST" ? JSON.stringify({viewer_id: current.id, watching}) : undefined,
+      });
+      if (!response.ok) throw new Error("Viewer count unavailable");
+      const result = await response.json();
+      if (viewer === current && request === current.request) showViewerCount(result.viewers);
+    } catch {
+      if (viewer === current && request === current.request) showViewerCount(null);
+    }
+  }
+  current.timer = setInterval(heartbeat, 3000);
+  heartbeat();
+}
+
 /** Release the current MediaSource and invalidate asynchronous work. */
 function resetLiveMedia() {
+  leaveViewer();
   livePlayback.generation++;
   clearTimeout(livePlayback.timer);
   const video = element("livePlayer");
@@ -56,6 +108,7 @@ async function restartLive() {
     const room = await api(`/api/lives/${id}`);
     if (generation !== livePlayback.generation) return;
     element("liveWatchTitle").textContent = room.title;
+    startViewer(room);
     const owner = state.user?.id === room.owner_id;
     if (owner) {
       const details = await api(`/api/lives/${id}/credentials`);
@@ -237,6 +290,7 @@ async function liveTick(id,generation) {
       element("liveClock").textContent=manifest.status==="completed" ? "Live stream ended" : "No active live media";
       element("goLiveButton").disabled=true;
       shouldPoll=!["completed","failed"].includes(manifest.status);
+      if (!shouldPoll) leaveViewer();
     }
     await interactions;
   } catch (error) {
@@ -248,7 +302,14 @@ async function liveTick(id,generation) {
 
 /** Wire the public live watch controls once during application initialization. */
 function setupLiveUI() {
-  element("liveBackButton").addEventListener("click",()=>showView("lives"));
+  window.addEventListener("pagehide", leaveViewer);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && state.liveId !== null) restartLive();
+  });
+  element("liveBackButton").addEventListener("click",async()=>{
+    showView("lives");
+    try { await refreshLives(); } catch(error) { notice(error.message,true); }
+  });
   element("goLiveButton").addEventListener("click",restartLive);
   element("revealLiveKey").addEventListener("click",()=>{
     const key=element("liveStreamKey"); key.type=key.type==="password"?"text":"password";
