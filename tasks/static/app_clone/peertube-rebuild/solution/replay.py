@@ -18,6 +18,7 @@ def initialize(db):
     db.executescript("""
         CREATE UNIQUE INDEX IF NOT EXISTS one_replay_per_live ON videos(source_live_id)
             WHERE source_live_id IS NOT NULL;
+        UPDATE videos SET privacy='private' WHERE source_live_id IS NOT NULL AND privacy!='private';
         CREATE TABLE IF NOT EXISTS live_recordings(
             live_id INTEGER PRIMARY KEY REFERENCES lives(id),
             session_id TEXT NOT NULL UNIQUE,
@@ -126,7 +127,7 @@ def finalize(db_path, root, live_id):
         metadata = assemble(record, directory, destination)
         with sqlite3.connect(db_path, timeout=20) as db:
             db.execute("""INSERT INTO videos(id,channel_id,title,status,metadata,error,privacy,source_live_id)
-                          VALUES(?,?,?,'ready',?,'','public',?)""",
+                          VALUES(?,?,?,'ready',?,'','private',?)""",
                        (record['video_id'], record['channel_id'], (record['title'][:191]+' — Replay'),
                         json.dumps(metadata), live_id))
             db.execute("UPDATE live_recordings SET status='ready',duration=? WHERE live_id=?",

@@ -1,7 +1,7 @@
 "use strict";
 
 /** Playback state for a single room; no saved viewer timestamp is used. */
-const livePlayback = { generation: 0, timer: null, source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null, voted: false };
+const livePlayback = { room: null, generation: 0, timer: null, source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null, voted: false };
 
 /** Count each playing tab once, and expire abandoned sessions on the server. */
 const viewerBridge = document.currentScript.dataset.viewerBridge;
@@ -17,7 +17,8 @@ function leaveViewer() {
   if (!viewer) return;
   clearInterval(viewer.timer);
   if (viewer.watching) {
-    navigator.sendBeacon(viewer.url, JSON.stringify({viewer_id: viewer.id, watching: false}));
+    fetch(viewer.url, {method:"POST", keepalive:true, headers: viewer.headers,
+      body:JSON.stringify({viewer_id: viewer.id, watching: false})}).catch(()=>{});
   }
   viewer = null;
   showViewerCount(0);
@@ -28,6 +29,7 @@ function startViewer(room) {
   const current = {
     id: crypto.randomUUID().replaceAll("-", ""),
     url: origin + "/api/lives/" + room.id + "/viewers",
+    headers: !origin && state.token ? {Authorization:"Bearer " + state.token} : {},
     watching: false,
     request: 0,
   };
@@ -41,7 +43,7 @@ function startViewer(room) {
     const request = ++current.request;
     try {
       const response = await fetch(current.url, {
-        method, cache: "no-store", signal: AbortSignal.timeout(5000),
+        method, headers: current.headers, cache: "no-store", signal: AbortSignal.timeout(5000),
         body: method === "POST" ? JSON.stringify({viewer_id: current.id, watching}) : undefined,
       });
       if (!response.ok) throw new Error("Viewer count unavailable");
@@ -73,6 +75,7 @@ function closeLive() {
   if (broadcast) endBroadcast();
   resetLiveMedia();
   state.liveId = null;
+  livePlayback.room = null;
   element("liveStreamKey").value = "";
   element("rtmpPublisherDetails").hidden = true;
   element("rtmpServerUrl").value = "";
@@ -83,12 +86,33 @@ function closeLive() {
 /** Open a live resource from a channel list or direct public URL. */
 async function openLive(id) {
   resetLiveMedia();
+  if (state.liveId !== id) livePlayback.room = null;
   state.liveId = id;
   history.replaceState(null, "", `/live/${id}`);
   showView("liveWatch");
   element("liveWatchTitle").textContent = `Live stream ${id}`;
   element("liveStatus").textContent = "loading";
   await restartLive();
+}
+
+/** Revoke this player's buffered media immediately and keep the channel action available. */
+function restrictLivePlayback(message) {
+  resetLiveMedia();
+  livePlayback.voted = false;
+  element("livePlayer").hidden = true;
+  element("livePlayerMessage").hidden = false;
+  element("livePlayerMessage").textContent = message;
+  element("liveClock").textContent = "";
+  element("liveStatus").textContent = "Followers only";
+  element("liveStatus").classList.remove("active");
+  element("goLiveButton").hidden = true;
+  element("watchReplayButton").hidden = true;
+  element("liveCommentForm").hidden = true;
+  element("liveComments").replaceChildren();
+  element("liveVoteButton").disabled = true;
+  element("liveVoteButton").textContent = "↑ Upvote";
+  element("liveVoteButton").setAttribute("aria-pressed", "false");
+  renderFollowButton();
 }
 
 /** Clear playback after sign-in/out and join at the latest available media. */
@@ -114,6 +138,7 @@ async function restartLive() {
   try {
     const room = await api(`/api/lives/${id}`);
     if (generation !== livePlayback.generation) return;
+    livePlayback.room = room;
     element("liveWatchTitle").textContent = room.title;
     const channelLabel = "@" + room.owner_username + " · " + room.channel_name;
     const name = element("liveChannelName");
@@ -124,7 +149,7 @@ async function restartLive() {
     renderFollowButton();
     startViewer(room);
     const owner = state.user?.id === room.owner_id;
-    if (owner && broadcast?.room !== id) {
+    if (owner && room.status === "offline" && broadcast?.room !== id) {
       const details = await api(`/api/lives/${id}/credentials`);
       if (generation !== livePlayback.generation) return;
       element("livePublisherTools").hidden = false;
@@ -143,13 +168,28 @@ async function restartLive() {
     element("liveCommentForm").hidden = !state.user;
     element("liveSignInHint").hidden = !!state.user;
     await liveTick(id, generation);
-  } catch (error) { if (generation === livePlayback.generation) notice(error.message,true); }
+  } catch (error) {
+    if (generation !== livePlayback.generation) return;
+    if (error.status === 403 && livePlayback.room?.audience === "followers") {
+      restrictLivePlayback(error.message);
+      await refreshFollowing().catch(() => {});
+      return;
+    }
+    element("livePlayerMessage").textContent = error.message;
+    element("liveClock").textContent = "";
+    element("liveStatus").textContent = "Unavailable";
+    element("goLiveButton").hidden = true;
+    element("liveCommentForm").hidden = true;
+    element("liveVoteButton").disabled = true;
+    element("liveComments").replaceChildren();
+  }
 }
 
 /** Fetch a media asset through the public rolling-window endpoint. */
 async function mediaBytes(url) {
-  const response = await fetch(url, {cache:"no-store",signal:AbortSignal.timeout(8000)});
-  if (!response.ok) throw new Error(`Live media HTTP ${response.status}`);
+  const response = await fetch(url, {cache:"no-store",signal:AbortSignal.timeout(8000),
+    headers: state.token ? {Authorization:"Bearer " + state.token} : {}});
+  if (!response.ok) throw Object.assign(new Error(`Live media HTTP ${response.status}`), {status:response.status});
   return response.arrayBuffer();
 }
 
@@ -317,10 +357,19 @@ async function liveTick(id,generation) {
         if (shouldPoll) element("livePlayerMessage").textContent = "Preparing replay…";
         else if (room.replay_id) element("livePlayerMessage").textContent = "Replay ready";
         else if (room.replay_status) element("livePlayerMessage").textContent = "Recording unavailable";
+        else if (room.status === "completed") element("livePlayerMessage").textContent = "The stream has ended. Only the broadcaster can watch the replay.";
       }
     }
     await interactions;
   } catch (error) {
+    if (generation===livePlayback.generation && [401,403].includes(error.status)) {
+      shouldPoll=false;
+      if (error.status === 403 && livePlayback.room?.audience === "followers") {
+        restrictLivePlayback("Follow this channel to watch this live stream.");
+        await refreshFollowing().catch(() => {});
+      } else await restartLive();
+      return;
+    }
     if (generation===livePlayback.generation) element("liveClock").textContent=`Reconnecting: ${error.message}`;
   } finally {
     if (shouldPoll && generation===livePlayback.generation) livePlayback.timer=setTimeout(()=>liveTick(id,generation),Math.max(100,900-(performance.now()-tickStarted)));

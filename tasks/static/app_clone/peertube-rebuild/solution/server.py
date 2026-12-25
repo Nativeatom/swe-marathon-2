@@ -21,7 +21,9 @@ import re
 import secrets
 import sqlite3
 import time
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from security import password_hash, password_matches, token_hash
 
 
@@ -101,7 +103,7 @@ def owned_channel(db: sqlite3.Connection, channel_id: int, token: str) -> None:
     if row['owner_id'] != user_id: raise Failure(403,'Owner required')
 
 
-def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, token: str) -> tuple[int, dict] | None:
+def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, viewers) -> tuple[int, dict] | None:
     """List or change the authenticated user's local channel subscriptions.
 
     Follow and unfollow are idempotent and use the authenticated user as the
@@ -142,6 +144,10 @@ def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, to
         db.execute('INSERT OR IGNORE INTO subscriptions(user_id, channel_id) VALUES(?,?)', (user_id, channel_id))
         return 200, {'channel_id': channel_id, 'following': True}
     db.execute('DELETE FROM subscriptions WHERE user_id=? AND channel_id=?', (user_id, channel_id))
+    rooms = db.execute("SELECT id FROM lives WHERE channel_id=? AND audience='followers' AND status='active'",
+                       (channel_id,)).fetchall()
+    db.commit()
+    viewers.remove_follower([row['id'] for row in rooms], user_id)
     return 204, {}
 
 
@@ -241,9 +247,33 @@ def watch_page(video: dict,ready: bool) -> str:
     return '<!doctype html><meta charset="utf-8"><title>'+title+'</title><h1>'+title+'</h1><p>Duration: <span id="duration">'+str(video['metadata']['duration'])+'</span> seconds · '+str(video['metadata']['width'])+'×'+str(video['metadata']['height'])+'</p><video id="player" controls preload="metadata" src="/api/videos/'+video['id']+'/media"></video>'
 
 
-def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, server: ThreadingHTTPServer) -> tuple | None:
+class ReplayPlayback:
+    """Let native video controls request ranges without exposing an account token."""
+    def __init__(self):
+        self.tickets = {}
+        self.lock = threading.Lock()
+
+    def issue(self, video_id, token):
+        ticket = secrets.token_urlsafe(32)
+        proof = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.lock:
+            self.tickets = {key: value for key, value in self.tickets.items() if value[2] > now}
+            self.tickets[ticket] = (video_id, token_hash(token), now + 3600, proof)
+        return f'/api/videos/{video_id}/media?playback={ticket}', proof
+
+    def authorized(self, db, video, ticket, proof):
+        with self.lock:
+            grant = self.tickets.get(ticket)
+        if not grant or grant[0] != video['id'] or grant[2] <= time.time() or not secrets.compare_digest(grant[3], proof):
+            return False
+        return bool(db.execute('SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires>?',
+                               (grant[1], video['owner_id'], time.time())).fetchone())
+
+
+def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, server: ThreadingHTTPServer, proof='') -> tuple | None:
     """Route channel listings, public pages, uploads, and owner-controlled media."""
-    subscription_result = subscriptions(db, method, path, body, token)
+    subscription_result = subscriptions(db, method, path, body, token, server.viewers)
     if subscription_result is not None:
         return subscription_result
     ui_files = {
@@ -307,16 +337,16 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         if method=='GET':
             if not db.execute('SELECT id FROM channels WHERE id=?',(cid,)).fetchone(): raise Failure(404,'Channel not found')
             if kind == 'lives':
-                return 200, {'data':live.listing(db,cid)}
+                return 200, {'data':live.listing(db,cid,authenticated(db,token) if token else None)}
             rows = db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.channel_id=? ORDER BY videos.id',(cid,)).fetchall()
             viewer=authenticated(db,token) if token else None
             return 200, {'data':[video_json(row) for row in rows if row['privacy']=='public' or row['owner_id'] == viewer]}
         if method=='POST':
             owned_channel(db,cid,token)
-            fields(body,{'title','data_base64'} if kind=='videos' else {'title'})
+            fields(body,{'title','data_base64'} if kind=='videos' else {'title'} | ({'audience'} if 'audience' in body else set()))
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
             if kind=='lives':
-                return 201,live.create(db,cid,body['title'])
+                return 201,live.create(db,cid,body['title'],body.get('audience','public'))
             try: raw=base64.b64decode(body['data_base64'],validate=True)
             except (ValueError,binascii.Error): raise Failure(400,'Invalid base64')
             if not raw: raise Failure(400,'Empty upload')
@@ -328,12 +358,22 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             db.commit()
             server.pool.submit(process_video,server.db_path,directory,vid)
             return 202, {'id':vid,'channel_id':cid,'title':body['title'],'status':'queued'}
-    video=re.fullmatch(r'/api/videos/([a-f0-9]{32})(?:/(media|thumbnail))?',path)
+    video=re.fullmatch(r'/api/videos/([a-f0-9]{32})(?:/(media|thumbnail|playback))?(?:\?playback=([A-Za-z0-9_-]{43}))?',path)
     if video:
         row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(video[1],)).fetchone()
         if not row: raise Failure(404,'Video not found')
+        if video[3] and (method != 'GET' or video[2] != 'media' or token):
+            raise Failure(404,'Video not found')
+        if method == 'POST' and video[2] == 'playback':
+            fields(body, set())
+            if not row['source_live_id'] or row['status'] != 'ready' or not can_view(db,row,token):
+                raise Failure(404,'Video not found')
+            url, secret = server.playback.issue(row['id'], token)
+            return 200, {'media_url': url, 'proof': secret}
         if method=='GET':
-            if not can_view(db,row,token): raise Failure(404,'Video not found')
+            if video[2] == 'playback': raise Failure(404,'Video not found')
+            allowed = server.playback.authorized(db, row, video[3], proof) if video[3] else can_view(db,row,token)
+            if not allowed: raise Failure(404,'Video not found')
             if not video[2]: return 200,video_json(row)
             if row['status']!='ready': raise Failure(404,'Media not ready')
             filename,ctype=('video.mp4','video/mp4') if video[2]=='media' else ('thumbnail.jpg','image/jpeg')
@@ -347,6 +387,8 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             fields(body,{'title','privacy'} if method=='PUT' else {'title'})
             if method=='PUT':
                 if body['privacy'] not in ('public','private'): raise Failure(400,'Invalid privacy')
+                if row['source_live_id'] is not None and body['privacy'] != 'private':
+                    raise Failure(403, 'Only the broadcaster can watch a replay')
                 if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
                 db.execute('UPDATE videos SET title=?,privacy=? WHERE id=?',(body['title'],body['privacy'],row['id']))
                 row=db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone()
@@ -367,7 +409,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code='-', size='-') -> None:
         """Keep the private gateway callback path out of access logs."""
-        if self.path.startswith('/internal/rtmp/'):
+        if '?playback=' in self.path:
+            self.log_message('Replay media %s', code)
+        elif self.path.startswith('/internal/rtmp/'):
             self.log_message('RTMP notification %s', code)
         else:
             super().log_request(code, size)
@@ -430,7 +474,11 @@ class Handler(BaseHTTPRequestHandler):
         with sqlite3.connect(self.server.db_path, timeout=20) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
-            extra = extended(db,self.command,self.path,body,token,self.server)
+            proof = ''
+            if '?playback=' in self.path:
+                cookie = SimpleCookie(self.headers.get('Cookie', '')).get('replay')
+                if cookie: proof = cookie.value
+            extra = extended(db,self.command,self.path,body,token,self.server,proof)
             return extra if extra is not None else dispatch(db,self.command,self.path,body,token)
 
     def browser_publish(self, match: re.Match) -> tuple:
@@ -484,6 +532,10 @@ class Handler(BaseHTTPRequestHandler):
     def send_result(self, status: int, result: dict | tuple) -> None:
         """Render an API response or stream a media asset with a single range."""
         content_type = 'application/json'
+        cookie = None
+        if self.command == 'POST' and self.path.endswith('/playback') and status == 200:
+            path = urlsplit(result['media_url']).path
+            cookie = f"replay={result.pop('proof')}; Path={path}; Max-Age=3600; HttpOnly; SameSite=Strict"
         if isinstance(result, tuple):
             content_type, data = result
         else:
@@ -515,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Type',content_type)
                 self.send_header('Accept-Ranges','bytes')
                 self.send_header('Content-Length',str(end-start+1))
-                if self.path.startswith('/api/lives/'):
+                if self.path.startswith(('/api/lives/', '/api/videos/')):
                     self.send_header('Cache-Control','no-store')
                 if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
                 self.end_headers()
@@ -536,6 +588,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type',content_type)
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
         if self.close_connection:
             self.send_header('Connection','close')
         self.end_headers()
@@ -638,6 +692,7 @@ if __name__ == '__main__':
     server.pool = ThreadPoolExecutor(max_workers=2)
     replay.resume(server)
     server.viewers = live.Viewers()
+    server.playback = ReplayPlayback()
     server.broadcasts = browser_live.Broadcasts(server)
     server.rtmp_gateway = None
     if args.rtmp_port is not None:

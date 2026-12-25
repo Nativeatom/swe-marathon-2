@@ -34,7 +34,16 @@ class Viewers:
         self.lock = threading.Lock()
         self.rooms = {}
 
-    def update(self, room, method, body):
+    def remove_follower(self, room_ids, user_id):
+        """Remove the departing account's tabs only from restricted rooms."""
+        with self.lock:
+            for room_id in room_ids:
+                players = self.rooms.get(room_id, {})
+                for key, (_, viewer) in list(players.items()):
+                    if viewer == user_id:
+                        del players[key]
+
+    def update(self, room, method, body, viewer=None):
         if method == 'POST':
             if (set(body) != {'viewer_id', 'watching'} or not isinstance(body['viewer_id'], str)
                     or not re.fullmatch(r'[a-f0-9]{32}', body['viewer_id'])
@@ -45,7 +54,7 @@ class Viewers:
         with self.lock:
             now = time.monotonic()
             for live_id, players in list(self.rooms.items()):
-                for viewer_id, expires in list(players.items()):
+                for viewer_id, (expires, _) in list(players.items()):
                     if expires <= now:
                         del players[viewer_id]
                 if not players:
@@ -57,7 +66,7 @@ class Viewers:
             players = self.rooms.get(live_id, {})
             if method == 'POST':
                 if body['watching']:
-                    players[body['viewer_id']] = now + self.TTL
+                    players[body['viewer_id']] = (now + self.TTL, viewer)
                     self.rooms[live_id] = players
                 else:
                     players.pop(body['viewer_id'], None)
@@ -73,6 +82,7 @@ def initialize(db_path: str) -> None:
             'session_id': 'TEXT', 'created_at': 'REAL', 'started_at': 'REAL',
             'last_activity': 'REAL', 'ended_at': 'REAL', 'error': 'TEXT',
             'ingest_protocol': "TEXT NOT NULL DEFAULT 'http'",
+            'audience': "TEXT NOT NULL DEFAULT 'public'",
         }.items():
             if name not in columns:
                 db.execute(f'ALTER TABLE lives ADD COLUMN {name} {declaration}')
@@ -103,7 +113,7 @@ LIVE_QUERY = """SELECT lives.*, channels.owner_id, channels.name AS channel_name
     JOIN channels ON channels.id=lives.channel_id
     JOIN users ON users.id=channels.owner_id
     LEFT JOIN live_recordings recordings ON recordings.live_id=lives.id
-    LEFT JOIN videos ON videos.id=recordings.video_id AND videos.privacy='public' AND videos.status='ready'"""
+    LEFT JOIN videos ON videos.id=recordings.video_id AND videos.status='ready'"""
 
 
 def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
@@ -115,35 +125,46 @@ def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
     return row
 
 
-def public(row: sqlite3.Row) -> dict:
+def can_watch(db, row, viewer):
+    """Resolve current channel membership for every protected media request."""
+    return (row['audience'] == 'public' or viewer == row['owner_id'] or
+            bool(viewer and db.execute('SELECT 1 FROM subscriptions WHERE user_id=? AND channel_id=?',
+                                       (viewer, row['channel_id'])).fetchone()))
+
+
+def public(row: sqlite3.Row, viewer=None) -> dict:
     """Expose metadata without publisher credentials or session secrets."""
     result = {name: row[name] for name in ('id','channel_id','title','owner_id','owner_username','channel_name','status','created_at','started_at','ended_at','error')}
     result['watch_url'] = f'/live/{row["id"]}'
+    result['audience'] = row['audience']
     result['thumbnail_url'] = f'/api/lives/{row["id"]}/thumbnail' if row['started_at'] is not None else None
-    if row['status'] in ('completed', 'failed'):
+    if viewer == row['owner_id'] and row['status'] in ('completed', 'failed'):
         result['replay_status'] = row['recording_status']
         if row['replay_id']:
             result['replay_id'] = row['replay_id']
-            result['replay_url'] = '/videos/' + row['replay_id']
+            result['replay_url'] = result['watch_url']
         elif row['recording_status'] == 'ready':
             result['replay_status'] = 'unavailable'
     return result
 
 
-def create(db: sqlite3.Connection, channel_id: int, title: str) -> dict:
+def create(db: sqlite3.Connection, channel_id: int, title: str, audience='public') -> dict:
     """Create an offline room with an independent random ingestion credential."""
-    cursor = db.execute('INSERT INTO lives(channel_id,title,ingest_key,created_at) VALUES(?,?,?,?)', (channel_id,title,secrets.token_urlsafe(32),time.time()))
+    if audience not in ('public', 'followers'):
+        raise LiveError(400, 'Expected public or followers audience')
+    cursor = db.execute('INSERT INTO lives(channel_id,title,ingest_key,created_at,audience) VALUES(?,?,?,?,?)',
+                        (channel_id,title,secrets.token_urlsafe(32),time.time(),audience))
     return public(resource(db,cursor.lastrowid))
 
 
-def listing(db: sqlite3.Connection, channel_id: int | None = None) -> list[dict]:
+def listing(db: sqlite3.Connection, channel_id: int | None = None, viewer=None) -> list[dict]:
     """List all rooms, or retain the original channel-scoped listing."""
     expire(db)
     if channel_id is None:
         rows = db.execute(LIVE_QUERY + " ORDER BY (lives.status='active') DESC, lives.id DESC")
     else:
         rows = db.execute(LIVE_QUERY + ' WHERE lives.channel_id=? ORDER BY lives.id', (channel_id,))
-    return [public(row) for row in rows]
+    return [public(row, viewer) for row in rows if can_watch(db, row, viewer)]
 
 
 def thumbnail(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> tuple:
@@ -308,16 +329,21 @@ def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
 def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: str, root: Path, authenticated, rtmp_port: int | None = None, viewers: Viewers | None = None) -> tuple | None:
     """Dispatch live metadata, lifecycle, media, and comment/vote endpoints."""
     if method == 'GET' and path == '/api/lives':
-        return 200, {'data': listing(db)}
+        return 200, {'data': listing(db, viewer=authenticated(db, token) if token else None)}
     match=re.fullmatch(r'/api/lives/([1-9][0-9]*)(?:/(.*))?',path)
     if not match:
         return None
     live_id=int(match[1]); action=match[2] or ''
     row=resource(db,live_id)
+    # Ingestion uses a publisher key, independently of account authorization.
+    if not action.startswith('ingest/'):
+        viewer = authenticated(db, token) if token else None
+        if not can_watch(db, row, viewer):
+            raise LiveError(403, 'Follow this channel to watch this live stream')
     if action == 'viewers' and viewers is not None:
-        return 200, viewers.update(row, method, body)
+        return 200, viewers.update(row, method, body, viewer)
     if method=='GET' and action=='':
-        result = public(row)
+        result = public(row, viewer)
         if viewers is not None:
             result.update(viewers.update(row, 'GET', {}))
         return 200,result
@@ -351,7 +377,6 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
         if not target.is_file(): raise LiveError(404,'Live media unavailable')
         return 200,('video/mp4',target)
     if method=='GET' and action=='interactions':
-        viewer=authenticated(db,token) if token else None
         comments=db.execute('SELECT live_comments.id,users.username,body,created_at,stream_time FROM live_comments JOIN users ON users.id=live_comments.user_id WHERE live_id=? ORDER BY live_comments.id',(live_id,)).fetchall()
         count=db.execute('SELECT COUNT(*) FROM live_votes WHERE live_id=?',(live_id,)).fetchone()[0]
         voted=bool(viewer and db.execute('SELECT 1 FROM live_votes WHERE live_id=? AND user_id=?',(live_id,viewer)).fetchone())

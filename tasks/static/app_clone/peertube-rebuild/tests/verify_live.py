@@ -44,6 +44,7 @@ def run(source: Path) -> list[dict]:
                 creation=f'/api/channels/{cid}/lives'
                 auth.expect('anonymous live creation denied',auth.request('POST',creation,{'title':'Live'})[0],401)
                 auth.expect('non-owner live creation denied',auth.request('POST',creation,{'title':'Live'},bob)[0],403)
+                auth.expect('invalid audience rejected',auth.request('POST',creation,{'title':'Live','audience':'anyone'},alice)[0],400)
                 status,room=auth.request('POST',creation,{'title':'Spring live'},alice)
                 auth.expect('live created',status,201)
                 live_id=room['id'];path=f'/api/lives/{live_id}'
@@ -56,7 +57,19 @@ def run(source: Path) -> list[dict]:
                 auth.expect('viewer browser publishing denied',auth.request('POST',browser,{},bob)[0],403)
                 auth.expect('denied browser start leaves room offline',auth.request('GET',path)[1]['status'],'offline')
                 key=auth.request('GET',path+'/credentials',token=alice)[1]['stream_key']
-                other=auth.request('POST',creation,{'title':'Second'},alice)[1]
+                other=auth.request('POST',creation,{'title':'Second','audience':'followers'},alice)[1]
+                restricted=f'/api/lives/{other["id"]}'
+                auth.expect('anonymous restricted room denied',auth.request('GET',restricted)[0],403)
+                auth.expect('non-follower manifest denied',auth.request('GET',restricted+'/manifest',token=josh)[0],403)
+                auth.expect('non-follower listing filtered',auth.request('GET',creation,token=josh)[1]['data'],[room])
+                follow=f'/api/channels/{cid}/follow'
+                auth.request('PUT',follow,token=bob)
+                auth.expect('follower can watch',auth.request('GET',restricted+'/manifest',token=bob)[0],200)
+                auth.request('DELETE',follow,token=bob)
+                auth.expect('unfollow revokes access',auth.request('GET',restricted+'/manifest',token=bob)[0],403)
+                auth.expect('refollow accepted',auth.request('PUT',follow,token=bob)[0],200)
+                auth.expect('refollow restores access',auth.request('GET',restricted+'/manifest',token=bob)[0],200)
+                auth.request('DELETE',follow,token=bob)
                 other_key=auth.request('GET',f'/api/lives/{other["id"]}/credentials',token=alice)[1]['stream_key']
                 auth.expect('independent stream credentials',key!=other_key,True)
                 auth.expect('wrong publisher key denied',auth.request('POST',path+'/ingest/start',{},other_key)[0],403)
@@ -64,7 +77,7 @@ def run(source: Path) -> list[dict]:
                 josh_room = auth.request('POST',f'/api/channels/{josh_channel}/lives',{'title':'Josh room'},josh)[1]
                 directory = auth.request('GET','/api/lives')[1]['data']
                 auth.expect('directory includes both channels', {r['owner_username'] for r in directory}, {'Alice','Josh'})
-                auth.expect('channel listing remains scoped', auth.request('GET',creation)[1]['data'], [room,other])
+                auth.expect('channel listing remains scoped', auth.request('GET',creation,token=alice)[1]['data'], [room,other])
                 auth.expect('offline preview absent', josh_room['thumbnail_url'], None)
                 auth.expect('offline thumbnail unavailable', auth.request('GET',path+'/thumbnail')[0],404)
                 auth.expect('offline has no media',auth.request('GET',path+'/manifest')[1]['segments'],[])
@@ -90,7 +103,7 @@ def run(source: Path) -> list[dict]:
                 auth.expect('first player counted', auth.request('POST', viewers, heartbeat)[1]['viewers'], 1)
                 auth.expect('duplicate heartbeat is idempotent', auth.request('POST', viewers, heartbeat)[1]['viewers'], 1)
                 auth.expect('independent player counted', auth.request('POST', viewers, heartbeat | {'viewer_id':'b'*32})[1]['viewers'], 2)
-                auth.expect('other room unaffected', auth.request('GET', f'/api/lives/{other["id"]}/viewers')[1]['viewers'], 0)
+                auth.expect('other room unaffected', auth.request('GET', f'/api/lives/{other["id"]}/viewers',token=alice)[1]['viewers'], 0)
                 auth.expect('invalid heartbeat rejected', auth.request('POST', viewers, {'viewer_id':'invalid','watching': True})[0],400)
                 auth.expect('player leaves immediately', auth.request('POST', viewers, heartbeat | {'watching': False})[1]['viewers'], 1)
                 auth.expect('remaining viewer visible to other clients', auth.request('GET', viewers)[1]['viewers'], 1)
@@ -110,13 +123,13 @@ def run(source: Path) -> list[dict]:
                     fragment=response.read()
                 auth.expect('finite playable fragment not entire file',b'moof' in fragment and b'mdat' in fragment and len(fragment)<16*1024*1024,True)
                 auth.expect('duplicate publisher denied',auth.request('POST',path+'/ingest/start',{},key)[0],409)
-                auth.expect('other stream stays offline',auth.request('GET',f'/api/lives/{other["id"]}')[1]['status'],'offline')
+                auth.expect('other stream stays offline',auth.request('GET',f'/api/lives/{other["id"]}',token=alice)[1]['status'],'offline')
                 other_path=f'/api/lives/{other["id"]}'
                 other_session=auth.request('POST',other_path+'/ingest/start',{},other_key)[1]['session_id']
-                auth.expect('reservation alone is not active',auth.request('GET',other_path)[1]['status'],'starting')
+                auth.expect('reservation alone is not active',auth.request('GET',other_path,token=alice)[1]['status'],'starting')
                 auth.expect('incorrect session cannot finish',auth.request('POST',other_path+'/ingest/'+'0'*32+'/finish',{'success':True},other_key)[0],409)
                 auth.expect('finish without playable media fails',auth.request('POST',other_path+'/ingest/'+other_session+'/finish',{'success':True},other_key)[1]['status'],'failed')
-                failed=auth.request('GET',other_path)[1]
+                failed=auth.request('GET',other_path,token=alice)[1]
                 auth.expect('failed recording remains unavailable', (failed['replay_status'],failed.get('replay_id')),('failed',None))
                 edge=manifest['live_edge']
                 auth.expect('unauthenticated comment denied',auth.request('POST',path+'/comments',{'text':'hello'})[0],401)
@@ -148,16 +161,24 @@ def run(source: Path) -> list[dict]:
                 auth.expect('repeated finish accepted',auth.request('POST',finish,{'success':True},key)[0],200)
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
-                    completed=auth.request('GET',path)[1]
+                    completed=auth.request('GET',path,token=alice)[1]
                     if completed['replay_status'] not in ('queued','processing'): break
                     time.sleep(.1)
                 auth.expect('replay published',completed['replay_status'],'ready')
                 replay_id=completed['replay_id']
-                video=auth.request('GET','/api/videos/'+replay_id)[1]
+                video_path='/api/videos/'+replay_id
+                video=auth.request('GET',video_path,token=alice)[1]
+                auth.expect('replay is private',video['privacy'],'private')
+                auth.request('PUT',follow,token=bob)
+                auth.expect('no replay link for follower',auth.request('GET',path,token=bob)[1].get('replay_id'),None)
+                for suffix in ('','/media','/thumbnail','/interactions'):
+                    auth.expect('follower cannot read replay '+suffix,auth.request('GET',video_path+suffix,token=bob)[0],404)
+                auth.expect('follower cannot request playback',auth.request('POST',video_path+'/playback',{},bob)[0],404)
+                auth.expect('replay cannot be made public',auth.request('PUT',video_path,{'title':'Replay','privacy':'public'},alice)[0],403)
                 auth.expect('replay belongs to the correct channel and live',(video['channel_id'],video['source_live_id']),(cid,live_id))
                 auth.expect('replay preserves both tracks', (video['metadata']['video_codec'],video['metadata']['audio_codec']),('h264','aac'))
                 auth.expect('complete 20-second recording',abs(video['metadata']['duration']-20)<=.5,True)
-                request=urllib.request.Request(auth.base+video['media_url'],headers={'Range':'bytes=1024-2047'})
+                request=urllib.request.Request(auth.base+video['media_url'],headers={'Range':'bytes=1024-2047','Authorization':'Bearer '+alice})
                 with urllib.request.urlopen(request,timeout=10) as response:
                     auth.expect('replay range seek',(response.status,len(response.read())),(206,1024))
                 process.terminate();process.wait(timeout=5)
@@ -174,7 +195,7 @@ def run(source: Path) -> list[dict]:
                 process=auth.start()
                 deadline=time.monotonic()+10
                 while time.monotonic()<deadline:
-                    broken=auth.request('GET',f'/api/lives/{josh_room["id"]}')[1]
+                    broken=auth.request('GET',f'/api/lives/{josh_room["id"]}',token=josh)[1]
                     if broken['replay_status']=='failed': break
                     time.sleep(.1)
                 auth.expect('missing archived segment fails on recovery',broken['replay_status'],'failed')
@@ -182,9 +203,9 @@ def run(source: Path) -> list[dict]:
                 with urllib.request.urlopen(auth.base + path + '/thumbnail', timeout=10) as response:
                     auth.expect('completed thumbnail persists after restart', response.read().startswith(b'\xff\xd8'),True)
                 auth.expect('completed metadata persists',auth.request('GET',path)[1]['status'],'completed')
-                auth.expect('replay link persists',auth.request('GET',path)[1]['replay_id'],replay_id)
+                auth.expect('replay link persists',auth.request('GET',path,token=alice)[1]['replay_id'],replay_id)
                 auth.expect('repeat finish after restart',auth.request('POST',finish,{'success':True},key)[0],200)
-                videos=auth.request('GET',f'/api/channels/{cid}/videos')[1]['data']
+                videos=auth.request('GET',f'/api/channels/{cid}/videos',token=alice)[1]['data']
                 auth.expect('only one replay created',[v['id'] for v in videos],[replay_id])
                 auth.expect('comments and vote count persist',auth.request('GET',path+'/interactions',token=josh)[1]['upvotes'],1)
             except Exception:

@@ -51,7 +51,7 @@ async function api(path, options = {}) {
   if (raw) {
     try { data = JSON.parse(raw); } catch { throw new Error(`HTTP ${response.status}: invalid JSON response`); }
   }
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {status: response.status});
   return data;
 }
 
@@ -196,7 +196,7 @@ async function refreshFollowing() {
 
 function renderRoomLinks(actions, rooms) {
   const active = rooms.filter(room => room.status === "active");
-  const latest = rooms.find(room => room.replay_id);
+  const latest = rooms.find(room => room.replay_id && room.owner_id === state.user?.id);
   const visible = active.length ? active : latest ? [latest] : [];
   const prior = [...actions.querySelectorAll(".watch-followed")];
   if (prior.map(b => b.dataset.room + b.dataset.status).join() === visible.map(r => r.id + r.status).join()) return;
@@ -264,12 +264,23 @@ function renderProfile() {
 /** Change a channel subscription using the authenticated session. @param {number} id @param {boolean} follow @param {HTMLButtonElement} button @returns {Promise<void>} */
 async function changeFollow(id, follow, button) {
   if (!state.user) return;
+  const room = livePlayback.room;
+  const restricted = room?.audience === "followers" && room.channel_id === id && state.liveId === room.id;
   button.disabled = true;
+  if (restricted && !follow) restrictLivePlayback("Updating your subscription…");
   try {
     await api(`/api/channels/${id}/follow`, { method: follow ? "PUT" : "DELETE" });
+    if (restricted && !follow && state.liveId === room.id) {
+      state.following = state.following.filter(channel => channel.id !== id);
+      restrictLivePlayback("Follow this channel to watch this live stream.");
+    }
     await refreshFollowing();
+    if (restricted && follow && state.liveId === room.id) await restartLive();
     notice(follow ? "Channel followed" : "Channel unfollowed");
-  } catch (error) { notice(error.message, true); }
+  } catch (error) {
+    if (restricted && state.liveId === room.id) await restartLive();
+    notice(error.message, true);
+  }
   finally { button.disabled = false; }
 }
 
@@ -343,17 +354,28 @@ async function refreshLives() {
       image.alt = "";
       image.loading = "lazy";
       image.onerror = () => image.remove();
-      if (image.getAttribute("src") !== live.thumbnail_url) image.src = live.thumbnail_url;
+      if (live.audience === "followers") {
+        if (!image.src) loadLiveThumbnail(image, live.thumbnail_url);
+      } else if (image.getAttribute("src") !== live.thumbnail_url) image.src = live.thumbnail_url;
       preview.append(image);
     }
     const label = live.replay_id ? "REPLAY" : live.status === "active" ? "LIVE" : live.status;
     preview.append(node("span", label, "thumb-status " + live.status));
     card.append(preview, node("div", live.title, "video-title"),
-      node("div", "@" + live.owner_username + " · " + live.channel_name, "video-subtitle"));
+      node("div", "@" + live.owner_username + " · " + live.channel_name + (live.audience === "followers" ? " · Followers only" : ""), "video-subtitle"));
     card.addEventListener("click", () => openLive(live.id));
     return card;
   });
   target.replaceChildren(...cards);
+}
+
+async function loadLiveThumbnail(image, url) {
+  try {
+    const bytes = await mediaBytes(url);
+    const src = URL.createObjectURL(new Blob([bytes], {type:"image/jpeg"}));
+    image.onload = () => URL.revokeObjectURL(src);
+    image.src = src;
+  } catch { image.remove(); }
 }
 
 /** Release any private media Blob URL before changing the selected video. @returns {void} */
@@ -500,7 +522,7 @@ function renderVideo(video) {
   const ready = video.status === "ready";
   element("videoInteractions").hidden = !ready;
   if (ready) refreshVideoInteractions();
-  const privateVideo = video.privacy === "private";
+  const privateVideo = video.privacy === "private" && !video.source_live_id;
   element("playerMessage").hidden = ready && !privateVideo;
   element("playerMessage").textContent = ready ? "Private video. Use the button below to load the media." : `Video status: ${video.status}${video.error ? ` · ${video.error}` : ""}`;
   element("player").hidden = !ready || privateVideo;
@@ -508,20 +530,28 @@ function renderVideo(video) {
   element("privateLoadButton").hidden = !ready || !privateVideo;
   element("privateHelp").hidden = !ready || !privateVideo;
   const native = element("nativeWatchLink");
-  native.hidden = privateVideo;
+  native.hidden = video.privacy === "private";
   native.href = `/videos/${video.id}`;
   const ownerId = video.owner_id ?? (state.channel?.id === video.channel_id ? state.channel.owner_id : null);
   element("videoOwnerTools").hidden = ownerId !== state.user?.id;
   element("videoTitleEdit").value = video.title;
   element("videoPrivacyEdit").value = video.privacy;
+  element("videoPrivacyEdit").disabled = !!video.source_live_id;
 }
 
 /** Read a video by its returned ID and open the watch panel. @param {string} id @returns {Promise<void>} */
 async function openVideo(id) {
   try {
+    const token = state.token;
     const video = await api(`/api/videos/${id}`);
+    if (video.source_live_id) video.media_url = (await api(`/api/videos/${id}/playback`, {method:"POST"})).media_url;
+    if (token !== state.token) return;
     renderVideo(video);
     showView("watch");
+    if (video.source_live_id) {
+      const player = element("player");
+      player.play().catch(() => notice("Press Play to start your replay."));
+    }
   } catch (error) { notice(`Unable to open video: ${error.message}`, true); }
 }
 

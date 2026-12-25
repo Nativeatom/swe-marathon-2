@@ -78,6 +78,12 @@
               </div>
               <label for="liveTitle">Stream title</label>
               <input id="liveTitle" maxlength="200" required placeholder="What are you streaming?">
+              <label for="broadcastAudience">Who can watch live?</label>
+              <select id="broadcastAudience">
+                <option value="public">Everyone</option>
+                <option value="followers">Followers only</option>
+              </select>
+              <p class="helper">Only you can watch the replay after the stream ends.</p>
               <label for="broadcastSource">Source</label>
               <select id="broadcastSource">
                 <option value="camera">Camera and microphone</option>

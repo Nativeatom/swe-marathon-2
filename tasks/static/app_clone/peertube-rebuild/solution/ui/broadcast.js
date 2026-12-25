@@ -156,7 +156,7 @@ async function startBroadcast(event) {
       updateBroadcastForm();
     }
     const room = await api(`/api/channels/${channel}/lives`, {
-      method: "POST", body: JSON.stringify({title: element("liveTitle").value.trim()}),
+      method: "POST", body: JSON.stringify({title: element("liveTitle").value.trim(), audience: element("broadcastAudience").value}),
     });
     if (job) {
       if (state.token !== token || element("broadcastView").hidden) throw new Error("Stream setup cancelled.");
