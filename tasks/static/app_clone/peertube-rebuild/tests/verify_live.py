@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,8 @@ def run(source: Path) -> list[dict]:
                 auth.expect('active reports available media',manifest['status'],'active')
                 auth.expect('real media fragments',len(manifest['segments'])>0,True)
                 active_room=auth.request('GET',path)[1]
+                auth.expect('no replay while broadcasting',active_room.get('replay_id'),None)
+                session=manifest['init_url'].split('/')[-2]
                 active_directory = auth.request('GET','/api/lives')[1]['data']
                 auth.expect('active room first in directory', active_directory[0]['id'], live_id)
                 auth.expect('room initially has no viewers', active_room['viewers'], 0)
@@ -109,6 +112,8 @@ def run(source: Path) -> list[dict]:
                 auth.expect('reservation alone is not active',auth.request('GET',other_path)[1]['status'],'starting')
                 auth.expect('incorrect session cannot finish',auth.request('POST',other_path+'/ingest/'+'0'*32+'/finish',{'success':True},other_key)[0],409)
                 auth.expect('finish without playable media fails',auth.request('POST',other_path+'/ingest/'+other_session+'/finish',{'success':True},other_key)[1]['status'],'failed')
+                failed=auth.request('GET',other_path)[1]
+                auth.expect('failed recording remains unavailable', (failed['replay_status'],failed.get('replay_id')),('failed',None))
                 edge=manifest['live_edge']
                 auth.expect('unauthenticated comment denied',auth.request('POST',path+'/comments',{'text':'hello'})[0],401)
                 auth.expect('comment accepted',auth.request('POST',path+'/comments',{'text':'Great live!'},bob)[0],201)
@@ -135,10 +140,48 @@ def run(source: Path) -> list[dict]:
                 auth.expect('completed room ignores viewer heartbeat', auth.request('POST', viewers, heartbeat)[1]['viewers'], 0)
                 auth.expect('completed stream cannot start again',auth.request('POST',path+'/ingest/start',{},key)[0],409)
                 auth.expect('completed stream does not expose stale media',auth.request('GET',path+'/manifest')[1]['segments'],[])
-                process.terminate();process.wait(timeout=5);process=auth.start()
+                finish=path+'/ingest/'+session+'/finish'
+                auth.expect('repeated finish accepted',auth.request('POST',finish,{'success':True},key)[0],200)
+                deadline=time.monotonic()+15
+                while time.monotonic()<deadline:
+                    completed=auth.request('GET',path)[1]
+                    if completed['replay_status'] not in ('queued','processing'): break
+                    time.sleep(.1)
+                auth.expect('replay published',completed['replay_status'],'ready')
+                replay_id=completed['replay_id']
+                video=auth.request('GET','/api/videos/'+replay_id)[1]
+                auth.expect('replay belongs to the correct channel and live',(video['channel_id'],video['source_live_id']),(cid,live_id))
+                auth.expect('replay preserves both tracks', (video['metadata']['video_codec'],video['metadata']['audio_codec']),('h264','aac'))
+                auth.expect('complete 20-second recording',abs(video['metadata']['duration']-20)<=.5,True)
+                request=urllib.request.Request(auth.base+video['media_url'],headers={'Range':'bytes=1024-2047'})
+                with urllib.request.urlopen(request,timeout=10) as response:
+                    auth.expect('replay range seek',(response.status,len(response.read())),(206,1024))
+                process.terminate();process.wait(timeout=5)
+                # Simulate a crash while finalizing a second recording with a
+                # missing private fragment. Recovery must not publish a partial VOD.
+                with sqlite3.connect(auth.database) as db:
+                    db.execute("UPDATE lives SET status='completed',session_id=? WHERE id=?",('a'*32,josh_room['id']))
+                    db.execute("""INSERT INTO live_recordings(live_id,session_id,video_id,status,segment_count,duration)
+                                  VALUES(?,?,?,'processing',1,2)""",(josh_room['id'],'a'*32,'b'*32))
+                archive=auth.database.with_suffix('.media')/'live'/str(josh_room['id'])/('a'*32)
+                archive.mkdir(parents=True)
+                original=auth.database.with_suffix('.media')/'live'/str(live_id)/session/'init.mp4'
+                (archive/'init.mp4').write_bytes(original.read_bytes())
+                process=auth.start()
+                deadline=time.monotonic()+10
+                while time.monotonic()<deadline:
+                    broken=auth.request('GET',f'/api/lives/{josh_room["id"]}')[1]
+                    if broken['replay_status']=='failed': break
+                    time.sleep(.1)
+                auth.expect('missing archived segment fails on recovery',broken['replay_status'],'failed')
+                auth.expect('incomplete replay stays private',auth.request('GET','/api/videos/'+'b'*32)[0],404)
                 with urllib.request.urlopen(auth.base + path + '/thumbnail', timeout=10) as response:
                     auth.expect('completed thumbnail persists after restart', response.read().startswith(b'\xff\xd8'),True)
                 auth.expect('completed metadata persists',auth.request('GET',path)[1]['status'],'completed')
+                auth.expect('replay link persists',auth.request('GET',path)[1]['replay_id'],replay_id)
+                auth.expect('repeat finish after restart',auth.request('POST',finish,{'success':True},key)[0],200)
+                videos=auth.request('GET',f'/api/channels/{cid}/videos')[1]['data']
+                auth.expect('only one replay created',[v['id'] for v in videos],[replay_id])
                 auth.expect('comments and vote count persist',auth.request('GET',path+'/interactions',token=josh)[1]['upvotes'],1)
             except Exception:
                 auth.log.flush();print((Path(temp)/'server.log').read_text()[-5000:])

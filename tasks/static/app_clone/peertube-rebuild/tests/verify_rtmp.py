@@ -206,6 +206,17 @@ def run(source: Path, nginx: Path, module: Path, max_width: int = 1280, video_kb
                 auth.expect('standard FFmpeg publisher succeeded',first_process.returncode,0)
                 wait_until('first live room did not finish',lambda:manifest(first)['status']=='completed',12)
                 auth.expect('normal RTMP completion removes active manifest',manifest(first)['segments'],[])
+                def published_replay():
+                    room = auth.request('GET', f'/api/lives/{first}')[1]
+                    return room if room.get('replay_status') in ('ready','failed') else None
+                completed = wait_until('RTMP replay not finalized', published_replay, 15)
+                auth.expect('RTMP replay ready',completed['replay_status'],'ready')
+                video = auth.request('GET', '/api/videos/'+completed['replay_id'])[1]
+                auth.expect('RTMP replay source and owner channel',(video['source_live_id'],video['channel_id']),
+                            (first,channel_ids['Alice']))
+                auth.expect('RTMP replay retains audio',video['metadata']['has_audio'],True)
+                auth.expect('RTMP replay includes complete 48-second transmission',
+                            abs(video['metadata']['duration']-48)<=.5,True)
                 with urllib.request.urlopen(auth.base + rooms[first]['thumbnail_url'], timeout=10) as response:
                     auth.expect('completed RTMP room retains JPEG', response.read().startswith(b'\xff\xd8'), True)
                 with sqlite3.connect(auth.database) as db:

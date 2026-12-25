@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import socket
 import sqlite3
@@ -15,6 +16,7 @@ import time
 from urllib.parse import parse_qs
 
 import live
+import replay
 
 
 @dataclass
@@ -42,6 +44,8 @@ class Gateway:
         self.temporary = tempfile.TemporaryDirectory(prefix='peertube-rtmp-')
         self.process = None
         root = Path(self.temporary.name)
+        self.recordings = root / 'recordings'
+        self.recordings.mkdir(mode=0o700)
         callback = f'http://127.0.0.1:{server.server_address[1]}/internal/rtmp/{self.secret}'
         config = root / 'nginx.conf'
         config.write_text(f"""
@@ -68,8 +72,10 @@ rtmp {{
         chunk_size 4096;
         application live {{
             live on;
-            record off;
-            idle_streams on;
+            record all;
+            record_path {self.recordings};
+            record_suffix .flv;
+            idle_streams off;
             wait_key on;
             drop_idle_publisher 20s;
             allow publish 127.0.0.1;
@@ -192,8 +198,17 @@ rtmp {{
                                         job.session, 'init.mp4', job.key, init.read_bytes(), 'rtmp')
                         if fragment.stat().st_size > live.MAX_SEGMENT:
                             raise RuntimeError('Oversized RTMP fragment')
-                        live.ingest(db, self.server.media_root / 'live', job.live_id,
-                                    job.session, fragment.name, job.key, fragment.read_bytes(), 'rtmp')
+                        try:
+                            live.ingest(db, self.server.media_root / 'live', job.live_id,
+                                        job.session, fragment.name, job.key, fragment.read_bytes(), 'rtmp')
+                        except live.NoVideoSegment:
+                            # FFmpeg may flush an audio-only tail on disconnect. It
+                            # belongs in the original FLV, never in the video window.
+                            if not sequence or not job.disconnected.wait(.5) or (directory / f'seg-{sequence+1}.m4s').exists():
+                                raise
+                            fragment.unlink()
+                            successful = True
+                            break
                     fragment.unlink()
                     sequence += 1
                     last_progress = time.monotonic()
@@ -238,6 +253,19 @@ rtmp {{
                     process.kill()
                     process.wait()
             temporary.cleanup()
+            # nginx records the incoming packets even before FFmpeg joins the live
+            # stream. Keep the closed file under the opaque session ID for restart.
+            incoming = self.recordings / f'{job.live_id}-{job.key}.flv'
+            if successful:
+                archive = self.server.media_root / 'live' / str(job.live_id) / job.session / 'recording'
+                try:
+                    archive.mkdir(exist_ok=True)
+                    shutil.move(incoming, archive / 'source.flv')
+                except OSError:
+                    successful = False
+                    reason = 'RTMP recording unavailable'
+            else:
+                incoming.unlink(missing_ok=True)
             try:
                 with sqlite3.connect(self.server.db_path, timeout=20) as db:
                     db.row_factory = sqlite3.Row
@@ -247,6 +275,8 @@ rtmp {{
                                                      'rtmp', reason)
                     else:
                         status = row['status']
+                if status == 'completed':
+                    replay.schedule(self.server, job.live_id)
                 print(f'RTMP room {job.live_id}: {status}; {sequence} fragments'
                       + (f'; {reason}' if status == 'failed' else ''), flush=True)
             finally:

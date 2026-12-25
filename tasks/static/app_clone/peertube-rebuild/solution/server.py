@@ -13,6 +13,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from media import initialize, process_video
 import live
+import replay
 import rtmp
 import json
 import re
@@ -134,6 +135,8 @@ def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, to
 def video_json(row: sqlite3.Row) -> dict:
     """Expose structured metadata and only publish media URLs for ready videos."""
     result = dict(row)
+    if result.get('source_live_id') is None:
+        result.pop('source_live_id', None)
     result['metadata'] = json.loads(result['metadata'])
     result['privacy'] = row['privacy'] if 'privacy' in row.keys() else 'public'
     result['media_url'] = '/api/videos/'+row['id']+'/media' if row['status']=='ready' else None
@@ -247,6 +250,9 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     live_result = live.routes(db, method, path, body, token, server.media_root / 'live', authenticated,
                               server.rtmp_gateway.port if server.rtmp_gateway else None, server.viewers)
     if live_result is not None:
+        if method == 'POST' and path.endswith('/finish') and live_result[1].get('status') == 'completed':
+            db.commit()
+            replay.schedule(server, int(path.split('/')[3]))
         return live_result
     interaction_result = video_interactions(db, method, path, body, token)
     if interaction_result is not None:
@@ -573,6 +579,7 @@ if __name__ == '__main__':
     server.media_root = Path(args.db).resolve().with_suffix('.media')
     server.media_root.mkdir(exist_ok=True)
     server.pool = ThreadPoolExecutor(max_workers=2)
+    replay.resume(server)
     server.viewers = live.Viewers()
     server.rtmp_gateway = None
     if args.rtmp_port is not None:

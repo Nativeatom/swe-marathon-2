@@ -250,7 +250,8 @@ async function refreshLives() {
       if (image.getAttribute("src") !== live.thumbnail_url) image.src = live.thumbnail_url;
       preview.append(image);
     }
-    preview.append(node("span", live.status === "active" ? "LIVE" : live.status, "thumb-status " + live.status));
+    const label = live.replay_id ? "REPLAY" : live.status === "active" ? "LIVE" : live.status;
+    preview.append(node("span", label, "thumb-status " + live.status));
     card.append(preview, node("div", live.title, "video-title"),
       node("div", "@" + live.owner_username + " · " + live.channel_name, "video-subtitle"));
     card.addEventListener("click", () => openLive(live.id));
@@ -398,6 +399,7 @@ function renderVideo(video) {
   const details = element("videoDetails");
   details.replaceChildren();
   const entries = [["Status", video.status], ["Visibility", video.privacy], ["Channel ID", video.channel_id], ["Duration", duration(video.metadata?.duration)], ["Dimensions", video.metadata?.width ? `${video.metadata.width} × ${video.metadata.height}` : "—"], ["Source codec", video.metadata?.video_codec || "—"]];
+  if (video.source_live_id) entries.push(["Source live", video.source_live_id]);
   for (const [label, value] of entries) details.append(node("dt", label), node("dd", String(value)));
   const ready = video.status === "ready";
   element("videoInteractions").hidden = !ready;

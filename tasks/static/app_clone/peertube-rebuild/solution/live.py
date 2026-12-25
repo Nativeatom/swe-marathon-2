@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import time
 import threading
+import replay
 from pathlib import Path
 
 
@@ -14,6 +15,10 @@ class LiveError(Exception):
     """HTTP error with a public response message."""
     def __init__(self, status: int, message: str) -> None:
         self.status, self.message = status, message
+
+
+class NoVideoSegment(LiveError):
+    """A valid container with no video packets cannot enter the live window."""
 
 
 TIMEOUT = 20  # seconds without publisher progress before marking a stream failed
@@ -81,18 +86,24 @@ def initialize(db_path: str) -> None:
             user_id INTEGER NOT NULL,body TEXT NOT NULL,created_at REAL NOT NULL,stream_time REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_votes(live_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
             PRIMARY KEY(live_id,user_id));''')
+        replay.initialize(db)
 
 
 def expire(db: sqlite3.Connection) -> None:
     """Mark interrupted or stalled publishers failed before reporting state."""
     now = time.time()
-    db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher stopped sending media' WHERE status IN ('starting','active') AND last_activity<?", (now, now-TIMEOUT))
+    expired = db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher stopped sending media' WHERE status IN ('starting','active') AND last_activity<?", (now, now-TIMEOUT))
+    if expired.rowcount:
+        db.execute("UPDATE live_recordings SET status='failed',error='Publisher timed out' WHERE status='recording' AND live_id IN (SELECT id FROM lives WHERE status='failed')")
 
 
 LIVE_QUERY = """SELECT lives.*, channels.owner_id, channels.name AS channel_name,
-    users.username AS owner_username FROM lives
+    users.username AS owner_username, recordings.status AS recording_status,
+    videos.id AS replay_id FROM lives
     JOIN channels ON channels.id=lives.channel_id
-    JOIN users ON users.id=channels.owner_id"""
+    JOIN users ON users.id=channels.owner_id
+    LEFT JOIN live_recordings recordings ON recordings.live_id=lives.id
+    LEFT JOIN videos ON videos.id=recordings.video_id AND videos.privacy='public' AND videos.status='ready'"""
 
 
 def resource(db: sqlite3.Connection, live_id: int) -> sqlite3.Row:
@@ -109,6 +120,13 @@ def public(row: sqlite3.Row) -> dict:
     result = {name: row[name] for name in ('id','channel_id','title','owner_id','owner_username','channel_name','status','created_at','started_at','ended_at','error')}
     result['watch_url'] = f'/live/{row["id"]}'
     result['thumbnail_url'] = f'/api/lives/{row["id"]}/thumbnail' if row['started_at'] is not None else None
+    if row['status'] in ('completed', 'failed'):
+        result['replay_status'] = row['recording_status']
+        if row['replay_id']:
+            result['replay_id'] = row['replay_id']
+            result['replay_url'] = '/videos/' + row['replay_id']
+        elif row['recording_status'] == 'ready':
+            result['replay_status'] = 'unavailable'
     return result
 
 
@@ -124,7 +142,7 @@ def listing(db: sqlite3.Connection, channel_id: int | None = None) -> list[dict]
     if channel_id is None:
         rows = db.execute(LIVE_QUERY + " ORDER BY (lives.status='active') DESC, lives.id DESC")
     else:
-        rows = db.execute(LIVE_QUERY + ' WHERE channel_id=? ORDER BY lives.id', (channel_id,))
+        rows = db.execute(LIVE_QUERY + ' WHERE lives.channel_id=? ORDER BY lives.id', (channel_id,))
     return [public(row) for row in rows]
 
 
@@ -178,6 +196,7 @@ def start(db: sqlite3.Connection, row: sqlite3.Row, key: str, protocol: str = 'h
     cursor=db.execute("UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL,ingest_protocol=? WHERE id=? AND status='offline'", (session,time.time(),protocol,row['id']))
     if cursor.rowcount != 1:
         raise LiveError(409, 'Stream already started or ended')
+    replay.reserve(db, row['id'], session)
     return 201, {'session_id':session,'status':'starting'}
 
 
@@ -206,6 +225,8 @@ def probe_segment(init: bytes, fragment: bytes) -> tuple[float,float]:
     try:
         result=subprocess.run(['ffprobe','-v','error','-f','mov','-select_streams','v:0','-show_packets','-show_entries','packet=pts_time,duration_time','-of','json','pipe:0'],input=init+fragment,capture_output=True,check=True,timeout=8)
         packets=json.loads(result.stdout)['packets']
+        if not packets:
+            raise NoVideoSegment(400, 'Unplayable media segment')
         times=[(float(p['pts_time']),float(p.get('duration_time',0))) for p in packets]
         beginning=min(t for t,_ in times)
         ending=max(t+d for t,d in times)
@@ -239,6 +260,8 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
         raise LiveError(400,'Non-monotonic media timestamps')
     target=directory/name
     target.write_bytes(data)
+    if protocol == 'http':
+        replay.capture(db, live_id, directory, sequence, start_time, duration)
     db.execute('INSERT INTO live_segments VALUES(?,?,?,?)',(live_id,sequence,start_time,duration))
     now=time.time()
     db.execute("UPDATE lives SET status='active',started_at=COALESCE(started_at,?),last_activity=? WHERE id=?",(now,now,live_id))
@@ -252,10 +275,14 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
 def finish_session(db: sqlite3.Connection, row: sqlite3.Row, key: str, session: str, success: bool,
            protocol: str = 'http', error: str = 'Publisher failed') -> str:
     """Finalize only the matching active reservation, preserving published metadata."""
+    if row['status']=='completed' and success and row['session_id']==session and row['ingest_protocol']==protocol:
+        authorize_publisher(row,key)
+        return 'completed'
     publisher_session(row,key,session,protocol)
     status='completed' if success and row['status']=='active' else 'failed'
     db.execute('UPDATE lives SET status=?,ended_at=?,error=? WHERE id=?',
                (status,time.time(),None if status=='completed' else error,row['id']))
+    replay.finish(db, row['id'], status=='completed')
     return status
 
 
@@ -309,7 +336,6 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
         return start(db,row,token)
     finish=re.fullmatch(r'ingest/([a-f0-9]{32})/finish',action)
     if method=='POST' and finish:
-        publisher_session(row,token,finish[1])
         if set(body)!={'success'} or not isinstance(body['success'],bool):
             raise LiveError(400,'Expected a success boolean')
         return 200,{'status':finish_session(db,row,token,finish[1],body['success'])}

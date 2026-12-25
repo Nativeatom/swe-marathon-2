@@ -99,6 +99,8 @@ async function restartLive() {
   video.hidden = true;
   element("livePlayerMessage").hidden = false;
   element("livePlayerMessage").textContent = "Waiting for live media…";
+  element("watchReplayButton").hidden = true;
+  element("goLiveButton").hidden = false;
   element("livePublisherTools").hidden = true;
   element("liveStreamKey").value = "";
   element("rtmpPublisherDetails").hidden = true;
@@ -290,7 +292,19 @@ async function liveTick(id,generation) {
       element("liveClock").textContent=manifest.status==="completed" ? "Live stream ended" : "No active live media";
       element("goLiveButton").disabled=true;
       shouldPoll=!["completed","failed"].includes(manifest.status);
-      if (!shouldPoll) leaveViewer();
+      if (!shouldPoll) {
+        leaveViewer();
+        element("goLiveButton").hidden = true;
+        const room = await api(`/api/lives/${id}`);
+        if (generation !== livePlayback.generation) return;
+        const button = element("watchReplayButton");
+        button.hidden = !room.replay_id;
+        button.dataset.videoId = room.replay_id || "";
+        shouldPoll = ["queued", "processing"].includes(room.replay_status);
+        if (shouldPoll) element("livePlayerMessage").textContent = "Preparing replay…";
+        else if (room.replay_id) element("livePlayerMessage").textContent = "Replay ready";
+        else if (room.replay_status) element("livePlayerMessage").textContent = "Recording unavailable";
+      }
     }
     await interactions;
   } catch (error) {
@@ -311,6 +325,7 @@ function setupLiveUI() {
     try { await refreshLives(); } catch(error) { notice(error.message,true); }
   });
   element("goLiveButton").addEventListener("click",restartLive);
+  element("watchReplayButton").addEventListener("click", event => openVideo(event.currentTarget.dataset.videoId));
   element("revealLiveKey").addEventListener("click",()=>{
     const key=element("liveStreamKey"); key.type=key.type==="password"?"text":"password";
     element("revealLiveKey").textContent=key.type==="password"?"Show key":"Hide key";
