@@ -39,7 +39,7 @@ class Viewers:
         with self.lock:
             for room_id in room_ids:
                 players = self.rooms.get(room_id, {})
-                for key, (_, viewer) in list(players.items()):
+                for key, (_, viewer, _) in list(players.items()):
                     if viewer == user_id:
                         del players[key]
 
@@ -54,7 +54,7 @@ class Viewers:
         with self.lock:
             now = time.monotonic()
             for live_id, players in list(self.rooms.items()):
-                for viewer_id, (expires, _) in list(players.items()):
+                for viewer_id, (expires, _, _) in list(players.items()):
                     if expires <= now:
                         del players[viewer_id]
                 if not players:
@@ -64,9 +64,12 @@ class Viewers:
                 self.rooms.pop(live_id, None)
                 return {'viewers': 0}
             players = self.rooms.get(live_id, {})
+            for key, (_, _, session) in list(players.items()):
+                if session != room['session_id']:
+                    del players[key]
             if method == 'POST':
                 if body['watching']:
-                    players[body['viewer_id']] = (now + self.TTL, viewer)
+                    players[body['viewer_id']] = (now + self.TTL, viewer, room['session_id'])
                     self.rooms[live_id] = players
                 else:
                     players.pop(body['viewer_id'], None)
@@ -83,6 +86,7 @@ def initialize(db_path: str) -> None:
             'last_activity': 'REAL', 'ended_at': 'REAL', 'error': 'TEXT',
             'ingest_protocol': "TEXT NOT NULL DEFAULT 'http'",
             'audience': "TEXT NOT NULL DEFAULT 'public'",
+            'permanent': 'INTEGER NOT NULL DEFAULT 0',
         }.items():
             if name not in columns:
                 db.execute(f'ALTER TABLE lives ADD COLUMN {name} {declaration}')
@@ -97,6 +101,16 @@ def initialize(db_path: str) -> None:
         CREATE TABLE IF NOT EXISTS live_votes(live_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
             PRIMARY KEY(live_id,user_id));''')
         replay.initialize(db)
+        db.execute("UPDATE lives SET status='offline',started_at=NULL,last_activity=NULL WHERE permanent=1 AND status='failed'")
+        if 'session_id' not in {col[1] for col in db.execute('PRAGMA table_info(live_comments)')}:
+            db.execute('ALTER TABLE live_comments ADD COLUMN session_id TEXT')
+            db.execute('UPDATE live_comments SET session_id=(SELECT session_id FROM lives WHERE id=live_id)')
+            db.execute('ALTER TABLE live_votes RENAME TO previous_votes')
+            db.execute('''CREATE TABLE live_votes(live_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
+                          session_id TEXT NOT NULL, PRIMARY KEY(session_id,user_id))''')
+            db.execute('''INSERT INTO live_votes SELECT v.live_id,v.user_id,l.session_id
+                          FROM previous_votes v JOIN lives l ON l.id=v.live_id WHERE l.session_id IS NOT NULL''')
+            db.execute('DROP TABLE previous_votes')
 
 
 def expire(db: sqlite3.Connection) -> None:
@@ -104,7 +118,10 @@ def expire(db: sqlite3.Connection) -> None:
     now = time.time()
     expired = db.execute("UPDATE lives SET status='failed',ended_at=?,error='Publisher stopped sending media' WHERE status IN ('starting','active') AND last_activity<?", (now, now-TIMEOUT))
     if expired.rowcount:
-        db.execute("UPDATE live_recordings SET status='failed',error='Publisher timed out' WHERE status='recording' AND live_id IN (SELECT id FROM lives WHERE status='failed')")
+        db.execute("""UPDATE live_recordings SET status='failed',session_status='failed',ended_at=?,error='Publisher timed out'
+                      WHERE session_status IN ('starting','active') AND session_id IN
+                      (SELECT session_id FROM lives WHERE status='failed')""", (now,))
+        db.execute("UPDATE lives SET status='offline',started_at=NULL,last_activity=NULL WHERE permanent=1 AND status='failed'")
 
 
 LIVE_QUERY = """SELECT lives.*, channels.owner_id, channels.name AS channel_name,
@@ -112,7 +129,7 @@ LIVE_QUERY = """SELECT lives.*, channels.owner_id, channels.name AS channel_name
     videos.id AS replay_id FROM lives
     JOIN channels ON channels.id=lives.channel_id
     JOIN users ON users.id=channels.owner_id
-    LEFT JOIN live_recordings recordings ON recordings.live_id=lives.id
+    LEFT JOIN live_recordings recordings ON recordings.session_id=lives.session_id
     LEFT JOIN videos ON videos.id=recordings.video_id AND videos.status='ready'"""
 
 
@@ -137,6 +154,7 @@ def public(row: sqlite3.Row, viewer=None) -> dict:
     result = {name: row[name] for name in ('id','channel_id','title','owner_id','owner_username','channel_name','status','created_at','started_at','ended_at','error')}
     result['watch_url'] = f'/live/{row["id"]}'
     result['audience'] = row['audience']
+    result['permanent'] = bool(row['permanent'])
     result['thumbnail_url'] = f'/api/lives/{row["id"]}/thumbnail' if row['started_at'] is not None else None
     if viewer == row['owner_id'] and row['status'] in ('completed', 'failed'):
         result['replay_status'] = row['recording_status']
@@ -148,12 +166,14 @@ def public(row: sqlite3.Row, viewer=None) -> dict:
     return result
 
 
-def create(db: sqlite3.Connection, channel_id: int, title: str, audience='public') -> dict:
+def create(db: sqlite3.Connection, channel_id: int, title: str, audience='public', permanent=False) -> dict:
     """Create an offline room with an independent random ingestion credential."""
     if audience not in ('public', 'followers'):
         raise LiveError(400, 'Expected public or followers audience')
-    cursor = db.execute('INSERT INTO lives(channel_id,title,ingest_key,created_at,audience) VALUES(?,?,?,?,?)',
-                        (channel_id,title,secrets.token_urlsafe(32),time.time(),audience))
+    if type(permanent) is not bool:
+        raise LiveError(400, 'Expected a boolean permanent flag')
+    cursor = db.execute('INSERT INTO lives(channel_id,title,ingest_key,created_at,audience,permanent) VALUES(?,?,?,?,?,?)',
+                        (channel_id,title,secrets.token_urlsafe(32),time.time(),audience,permanent))
     return public(resource(db,cursor.lastrowid))
 
 
@@ -165,6 +185,26 @@ def listing(db: sqlite3.Connection, channel_id: int | None = None, viewer=None) 
     else:
         rows = db.execute(LIVE_QUERY + ' WHERE lives.channel_id=? ORDER BY lives.id', (channel_id,))
     return [public(row, viewer) for row in rows if can_watch(db, row, viewer)]
+
+
+def history(db, room, viewer):
+    """List each broadcast separately, exposing private recordings only to the owner."""
+    rows = db.execute("""SELECT r.session_id,r.session_status AS status,r.started_at,r.ended_at,
+                                r.status AS replay_status,v.id AS replay_id,r.duration
+                         FROM live_recordings r LEFT JOIN videos v ON v.id=r.video_id
+                         WHERE r.live_id=? ORDER BY r.rowid""", (room['id'],))
+    sessions = []
+    for index, row in enumerate(rows, 1):
+        entry = {key: row[key] for key in ('session_id','status','started_at','ended_at')}
+        entry['number'] = index
+        if viewer == room['owner_id'] and row['ended_at'] is not None:
+            entry['replay_status'] = row['replay_status']
+            if row['replay_id']:
+                entry.update(replay_id=row['replay_id'], duration=row['duration'])
+            elif row['replay_status'] == 'ready':
+                entry['replay_status'] = 'unavailable'
+        sessions.append(entry)
+    return {'data': sessions}
 
 
 def thumbnail(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> tuple:
@@ -214,10 +254,13 @@ def start(db: sqlite3.Connection, row: sqlite3.Row, key: str, protocol: str = 'h
     if row['status'] != 'offline':
         raise LiveError(409, 'Stream already started or ended')
     session = secrets.token_hex(16)
-    cursor=db.execute("UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL,ingest_protocol=? WHERE id=? AND status='offline'", (session,time.time(),protocol,row['id']))
+    cursor=db.execute("""UPDATE lives SET status='starting',session_id=?,last_activity=?,error=NULL,
+                       started_at=NULL,ended_at=NULL,ingest_protocol=? WHERE id=? AND status='offline'""",
+                      (session,time.time(),protocol,row['id']))
     if cursor.rowcount != 1:
         raise LiveError(409, 'Stream already started or ended')
-    replay.reserve(db, row['id'], session)
+    db.execute('DELETE FROM live_segments WHERE live_id=?', (row['id'],))
+    replay.reserve(db, row['id'], session, protocol)
     return 201, {'session_id':session,'status':'starting'}
 
 
@@ -282,9 +325,11 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
     target=directory/name
     target.write_bytes(data)
     if protocol != 'rtmp':
-        replay.capture(db, live_id, directory, sequence, start_time, duration)
+        replay.capture(db, session, directory, sequence, start_time, duration)
     db.execute('INSERT INTO live_segments VALUES(?,?,?,?)',(live_id,sequence,start_time,duration))
     now=time.time()
+    if sequence == 0:
+        db.execute("UPDATE live_recordings SET session_status='active',started_at=? WHERE session_id=?", (now,session))
     db.execute("UPDATE lives SET status='active',started_at=COALESCE(started_at,?),last_activity=? WHERE id=?",(now,now,live_id))
     # Keep only a short playback window and another window for in-flight requests.
     for old in db.execute('SELECT sequence FROM live_segments WHERE live_id=? AND sequence<?',(live_id,sequence-WINDOW*2)).fetchall():
@@ -296,14 +341,19 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
 def finish_session(db: sqlite3.Connection, row: sqlite3.Row, key: str, session: str, success: bool,
            protocol: str = 'http', error: str = 'Publisher failed') -> str:
     """Finalize only the matching active reservation, preserving published metadata."""
-    if row['status']=='completed' and success and row['session_id']==session and row['ingest_protocol']==protocol:
-        authorize_publisher(row,key)
-        return 'completed'
+    authorize_publisher(row,key)
+    if success and row['session_id']==session and row['ingest_protocol']==protocol:
+        if row['status']=='completed' or (row['permanent'] and row['status']=='offline' and row['ended_at'] and not row['error']):
+            return 'completed'
     publisher_session(row,key,session,protocol)
     status='completed' if success and row['status']=='active' else 'failed'
+    ended = time.time()
     db.execute('UPDATE lives SET status=?,ended_at=?,error=? WHERE id=?',
-               (status,time.time(),None if status=='completed' else error,row['id']))
-    replay.finish(db, row['id'], status=='completed')
+               ('offline' if row['permanent'] else status,ended,None if status=='completed' else error,row['id']))
+    if row['permanent']:
+        db.execute('UPDATE lives SET started_at=NULL,last_activity=NULL WHERE id=?', (row['id'],))
+        db.execute('DELETE FROM live_segments WHERE live_id=?', (row['id'],))
+    replay.finish(db, session, status=='completed', ended)
     return status
 
 
@@ -312,6 +362,7 @@ def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     result={'status':row['status'],'segments':[],'live_edge':None,'codec':None,'init_url':None}
     if row['status']!='active':
         return result
+    result['session_id'] = row['session_id']
     directory=root/str(row['id'])/row['session_id']
     init=directory/'init.mp4'
     if not init.is_file():
@@ -349,6 +400,8 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
         return 200,result
     if method=='GET' and action=='thumbnail':
         return 200, thumbnail(db, root, row)
+    if method=='GET' and action=='sessions':
+        return 200, history(db, row, viewer)
     if method=='GET' and action=='credentials':
         if authenticated(db,token)!=row['owner_id']:
             raise LiveError(403,'Owner required')
@@ -377,9 +430,10 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
         if not target.is_file(): raise LiveError(404,'Live media unavailable')
         return 200,('video/mp4',target)
     if method=='GET' and action=='interactions':
-        comments=db.execute('SELECT live_comments.id,users.username,body,created_at,stream_time FROM live_comments JOIN users ON users.id=live_comments.user_id WHERE live_id=? ORDER BY live_comments.id',(live_id,)).fetchall()
-        count=db.execute('SELECT COUNT(*) FROM live_votes WHERE live_id=?',(live_id,)).fetchone()[0]
-        voted=bool(viewer and db.execute('SELECT 1 FROM live_votes WHERE live_id=? AND user_id=?',(live_id,viewer)).fetchone())
+        session = row['session_id'] if row['status'] != 'offline' else None
+        comments=db.execute('SELECT live_comments.id,users.username,body,created_at,stream_time FROM live_comments JOIN users ON users.id=live_comments.user_id WHERE live_comments.session_id=? ORDER BY live_comments.id',(session,)).fetchall()
+        count=db.execute('SELECT COUNT(*) FROM live_votes WHERE session_id=?',(session,)).fetchone()[0]
+        voted=bool(viewer and db.execute('SELECT 1 FROM live_votes WHERE session_id=? AND user_id=?',(session,viewer)).fetchone())
         return 200,{'comments':[dict(c) for c in comments],'upvotes':count,'upvoted':voted}
     if action=='comments' and method=='POST':
         viewer=authenticated(db,token)
@@ -387,14 +441,14 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
             raise LiveError(400,'Comment must contain 1–1000 characters')
         edge=manifest(db,root,row)['live_edge']
         if edge is None: raise LiveError(409,'Live stream is not active')
-        cursor=db.execute('INSERT INTO live_comments(live_id,user_id,body,created_at,stream_time) VALUES(?,?,?,?,?)',(live_id,viewer,body['text'].strip(),time.time(),edge))
+        cursor=db.execute('INSERT INTO live_comments(live_id,user_id,body,created_at,stream_time,session_id) VALUES(?,?,?,?,?,?)',(live_id,viewer,body['text'].strip(),time.time(),edge,row['session_id']))
         return 201,{'id':cursor.lastrowid}
     if action=='upvote' and method in ('PUT','DELETE'):
         viewer=authenticated(db,token)
         if body: raise LiveError(400,'Expected empty body')
         if method=='PUT':
             if row['status']!='active': raise LiveError(409,'Live stream is not active')
-            db.execute('INSERT OR IGNORE INTO live_votes VALUES(?,?)',(live_id,viewer))
-        else: db.execute('DELETE FROM live_votes WHERE live_id=? AND user_id=?',(live_id,viewer))
-        return 200,{'upvotes':db.execute('SELECT COUNT(*) FROM live_votes WHERE live_id=?',(live_id,)).fetchone()[0],'upvoted':method=='PUT'}
+            db.execute('INSERT OR IGNORE INTO live_votes(live_id,user_id,session_id) VALUES(?,?,?)',(live_id,viewer,row['session_id']))
+        else: db.execute('DELETE FROM live_votes WHERE session_id=? AND user_id=?',(row['session_id'],viewer))
+        return 200,{'upvotes':db.execute('SELECT COUNT(*) FROM live_votes WHERE session_id=?',(row['session_id'],)).fetchone()[0],'upvoted':method=='PUT'}
     raise LiveError(404,'Not found')

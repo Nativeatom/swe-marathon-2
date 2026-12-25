@@ -148,7 +148,8 @@ class Broadcast:
                     else:
                         status = room['status']
                 if status == 'completed':
-                    replay.schedule(self.server, self.live_id)
+                    replay.schedule(self.server, self.session)
             finally:
                 with self.manager.lock:
-                    self.manager.jobs.pop(self.live_id, None)
+                    if self.manager.jobs.get(self.live_id) is self:
+                        self.manager.jobs.pop(self.live_id)

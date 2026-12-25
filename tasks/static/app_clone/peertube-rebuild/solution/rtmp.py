@@ -276,7 +276,7 @@ rtmp {{
                     else:
                         status = row['status']
                 if status == 'completed':
-                    replay.schedule(self.server, job.live_id)
+                    replay.schedule(self.server, job.session)
                 print(f'RTMP room {job.live_id}: {status}; {sequence} fragments'
                       + (f'; {reason}' if status == 'failed' else ''), flush=True)
             finally:

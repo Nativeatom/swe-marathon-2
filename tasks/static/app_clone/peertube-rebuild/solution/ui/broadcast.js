@@ -1,6 +1,6 @@
 "use strict";
 
-async function refreshCreator(view) {
+async function refreshCreator(view, room = null) {
   const token = state.token;
   const list = element("followersList");
   const form = element("liveCreateCard");
@@ -16,10 +16,24 @@ async function refreshCreator(view) {
     if (state.token !== token) return;
     if (view === "broadcast") {
       const select = element("broadcastChannel");
+      form.dataset.room = room?.id || "";
+      if (!room && element("liveTitle").readOnly) element("liveTitle").value = "";
+      select.disabled = !!room;
+      element("liveTitle").readOnly = !!room;
+      element("broadcastAudience").disabled = !!room;
+      element("permanentOption").hidden = !!room;
+      element("permanentRoom").checked = !!room;
+      element("broadcastFile").value = "";
       select.replaceChildren(...channels.map(c => new Option(c.name, c.id)), new Option("Create a channel", ""));
       if (channels.some(c => c.id === state.channel?.id)) select.value = state.channel.id;
       element("broadcastChannelName").value = state.user.username + " Studio";
       hint.textContent = channels.length ? "Select a channel and a source." : "Create your first channel and start broadcasting.";
+      if (room) {
+        select.value = room.channel_id;
+        element("liveTitle").value = room.title;
+        element("broadcastAudience").value = room.audience;
+        hint.textContent = "Start a new session in the same room. Your channel, audience and link stay the same.";
+      }
       form.hidden = false;
       updateBroadcastForm();
       return;
@@ -155,8 +169,10 @@ async function startBroadcast(event) {
       element("broadcastChannel").prepend(new Option(created.name, created.id, true, true));
       updateBroadcastForm();
     }
-    const room = await api(`/api/channels/${channel}/lives`, {
-      method: "POST", body: JSON.stringify({title: element("liveTitle").value.trim(), audience: element("broadcastAudience").value}),
+    const existing = Number(element("liveCreateCard").dataset.room);
+    const room = existing ? {id: existing} : await api(`/api/channels/${channel}/lives`, {
+      method: "POST", body: JSON.stringify({title: element("liveTitle").value.trim(),
+        audience: element("broadcastAudience").value, permanent: element("permanentRoom").checked}),
     });
     if (job) {
       if (state.token !== token || element("broadcastView").hidden) throw new Error("Stream setup cancelled.");
@@ -170,6 +186,7 @@ async function startBroadcast(event) {
       if (job.video) await job.video.play();
     }
     element("liveTitle").value = "";
+    element("permanentRoom").checked = false;
     await openLive(room.id);
   } catch (error) {
     if (job) stopCapture(job);

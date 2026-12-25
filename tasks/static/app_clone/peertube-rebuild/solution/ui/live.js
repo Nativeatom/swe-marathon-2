@@ -68,6 +68,8 @@ function resetLiveMedia() {
   video.load();
   if (livePlayback.url) URL.revokeObjectURL(livePlayback.url);
   Object.assign(livePlayback, { source: null, buffer: null, url: null, lastSequence: null, initUrl: null, initBytes: null, edge: null });
+  livePlayback.session = null;
+  livePlayback.history = null;
 }
 
 /** Leave a public live route and cancel its playback polling. */
@@ -107,6 +109,8 @@ function restrictLivePlayback(message) {
   element("liveStatus").classList.remove("active");
   element("goLiveButton").hidden = true;
   element("watchReplayButton").hidden = true;
+  element("roomHistory").hidden = true;
+  element("sessionList").replaceChildren();
   element("liveCommentForm").hidden = true;
   element("liveComments").replaceChildren();
   element("liveVoteButton").disabled = true;
@@ -126,6 +130,9 @@ async function restartLive() {
   element("livePlayerMessage").hidden = false;
   element("livePlayerMessage").textContent = "Waiting for live media…";
   element("watchReplayButton").hidden = true;
+  element("restartRoom").hidden = true;
+  element("roomHistory").hidden = true;
+  element("sessionList").replaceChildren();
   element("goLiveButton").hidden = false;
   element("livePublisherTools").hidden = true;
   element("followLiveChannel").hidden = true;
@@ -183,6 +190,35 @@ async function restartLive() {
     element("liveVoteButton").disabled = true;
     element("liveComments").replaceChildren();
   }
+}
+
+async function refreshSessionHistory(id, generation, status) {
+  const room = livePlayback.room;
+  const owner = room.owner_id === state.user?.id;
+  element("restartRoom").hidden = !owner || status !== "offline";
+  const key = status + ":" + (livePlayback.session || "");
+  if (livePlayback.history === key) return;
+  const sessions = (await api(`/api/lives/${id}/sessions`)).data;
+  if (generation !== livePlayback.generation) return;
+  const rows = sessions.slice().reverse().map(session => {
+    const row = node("div", "", "following-row");
+    const label = node("div");
+    label.append(node("strong", "Session " + session.number + " · " + session.status));
+    if (session.started_at) label.append(node("div", new Date(session.started_at * 1000).toLocaleString(), "watch-meta"));
+    row.append(label);
+    if (session.replay_id) {
+      const button = node("button", "Watch replay · " + duration(session.duration), "button subtle");
+      button.dataset.videoId = session.replay_id;
+      button.addEventListener("click", () => openVideo(session.replay_id));
+      row.append(button);
+    } else if (["queued", "processing"].includes(session.replay_status)) {
+      row.append(node("span", "Preparing replay…", "helper"));
+    }
+    return row;
+  });
+  element("sessionList").replaceChildren(...rows);
+  element("roomHistory").hidden = !sessions.length;
+  if (!sessions.some(s => ["queued", "processing"].includes(s.replay_status))) livePlayback.history = key;
 }
 
 /** Fetch a media asset through the public rolling-window endpoint. */
@@ -324,6 +360,19 @@ async function liveTick(id,generation) {
   try {
     const manifest=await api(`/api/lives/${id}/manifest`,{signal:AbortSignal.timeout(8000)});
     if (generation!==livePlayback.generation) return;
+    if (livePlayback.room?.permanent) {
+      if (livePlayback.session && livePlayback.session !== manifest.session_id) {
+        await restartLive();
+        return;
+      }
+      livePlayback.session = manifest.session_id || null;
+      await refreshSessionHistory(id, generation, manifest.status);
+      if (generation !== livePlayback.generation) return;
+      element("livePublisherTools").hidden = manifest.status !== "offline" || state.user?.id !== livePlayback.room.owner_id;
+      element("goLiveButton").hidden = manifest.status !== "active";
+      element("liveCommentForm").hidden = !state.user || manifest.status !== "active";
+      element("liveSignInHint").hidden = !!state.user || manifest.status !== "active";
+    }
     const status=element("liveStatus");
     status.textContent=manifest.status;
     status.classList.toggle("active",manifest.status==="active");
@@ -387,6 +436,11 @@ function setupLiveUI() {
     try { await refreshLives(); } catch(error) { notice(error.message,true); }
   });
   element("goLiveButton").addEventListener("click",restartLive);
+  element("restartRoom").addEventListener("click", () => {
+    const room = livePlayback.room;
+    showView("broadcast");
+    refreshCreator("broadcast", room);
+  });
   element("followLiveChannel").addEventListener("click", event => {
     const channelId = Number(event.currentTarget.dataset.channelId);
     changeFollow(channelId, !state.following.some(item => item.id === channelId), event.currentTarget);

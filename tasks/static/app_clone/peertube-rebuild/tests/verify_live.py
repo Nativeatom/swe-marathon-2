@@ -208,6 +208,30 @@ def run(source: Path) -> list[dict]:
                 videos=auth.request('GET',f'/api/channels/{cid}/videos',token=alice)[1]['data']
                 auth.expect('only one replay created',[v['id'] for v in videos],[replay_id])
                 auth.expect('comments and vote count persist',auth.request('GET',path+'/interactions',token=josh)[1]['upvotes'],1)
+                auth.expect('invalid permanent flag rejected',auth.request('POST',creation,{'title':'Room','permanent':'yes'},alice)[0],400)
+                config={'title':'Reusable','permanent':True,'audience':'followers'}
+                reusable=auth.request('POST',creation,config,alice)[1]
+                reusable_path=f'/api/lives/{reusable["id"]}'
+                reusable_key=auth.request('GET',reusable_path+'/credentials',token=alice)[1]['stream_key']
+                start_path=reusable_path+'/ingest/start'
+                first=auth.request('POST',start_path,{},reusable_key)[1]['session_id']
+                auth.expect('simultaneous reservation denied',auth.request('POST',start_path,{},reusable_key)[0],409)
+                first_finish=reusable_path+'/ingest/'+first+'/finish'
+                auth.expect('empty session fails',auth.request('POST',first_finish,{'success':True},reusable_key)[1]['status'],'failed')
+                auth.expect('permanent room returns offline',auth.request('GET',reusable_path,token=bob)[1]['status'],'offline')
+                second=auth.request('POST',start_path,{},reusable_key)[1]['session_id']
+                auth.expect('new reservation uses a fresh session',first!=second,True)
+                auth.expect('stale finish denied',auth.request('POST',first_finish,{'success':True},reusable_key)[0],409)
+                auth.expect('new session survives stale finish',auth.request('GET',reusable_path,token=alice)[1]['status'],'starting')
+                process.terminate();process.wait(timeout=5);process=auth.start()
+                restored=auth.request('GET',reusable_path,token=bob)[1]
+                auth.expect('room survives interrupted broadcast',(restored['status'],restored['audience'],restored['permanent'],restored['watch_url']),
+                            ('offline','followers',True,reusable['watch_url']))
+                history=auth.request('GET',reusable_path+'/sessions',token=alice)[1]['data']
+                auth.expect('independent failed sessions in history',[(s['session_id'],s['status']) for s in history],[(first,'failed'),(second,'failed')])
+                auth.expect('unrelated viewer cannot read history',auth.request('GET',reusable_path+'/sessions',token=josh)[0],403)
+                auth.expect('offline room has no current media',auth.request('GET',reusable_path+'/manifest',token=bob)[1]['segments'],[])
+                auth.expect('publisher key survives restart',auth.request('GET',reusable_path+'/credentials',token=alice)[1]['stream_key'],reusable_key)
             except Exception:
                 auth.log.flush();print((Path(temp)/'server.log').read_text()[-5000:])
                 raise

@@ -11,38 +11,56 @@ DURATION_TOLERANCE = 0.5
 
 
 def initialize(db):
-    """Keep one recording per single-use room, even after replay deletion."""
+    """Migrate old recordings in place and key each new recording by session."""
+    db.execute('BEGIN IMMEDIATE')
     columns = {row[1] for row in db.execute('PRAGMA table_info(videos)')}
     if 'source_live_id' not in columns:
         db.execute('ALTER TABLE videos ADD COLUMN source_live_id INTEGER REFERENCES lives(id)')
-    db.executescript("""
-        CREATE UNIQUE INDEX IF NOT EXISTS one_replay_per_live ON videos(source_live_id)
-            WHERE source_live_id IS NOT NULL;
-        UPDATE videos SET privacy='private' WHERE source_live_id IS NOT NULL AND privacy!='private';
-        CREATE TABLE IF NOT EXISTS live_recordings(
-            live_id INTEGER PRIMARY KEY REFERENCES lives(id),
-            session_id TEXT NOT NULL UNIQUE,
+    if 'source_session_id' not in columns:
+        db.execute('ALTER TABLE videos ADD COLUMN source_session_id TEXT')
+    old = {row[1] for row in db.execute('PRAGMA table_info(live_recordings)')}
+    if old and 'session_status' not in old:
+        db.execute('ALTER TABLE live_recordings RENAME TO previous_recordings')
+    db.execute("""CREATE TABLE IF NOT EXISTS live_recordings(
+            live_id INTEGER NOT NULL REFERENCES lives(id),
+            session_id TEXT PRIMARY KEY NOT NULL,
             video_id TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL,
             segment_count INTEGER NOT NULL DEFAULT 0,
             first_pts REAL,
             duration REAL,
-            error TEXT
-        );
-        UPDATE live_recordings SET status='queued' WHERE status='processing';
-        UPDATE live_recordings SET status='failed', error='Publication interrupted'
-            WHERE status='recording' AND live_id IN (SELECT id FROM lives WHERE status='failed');
-    """)
+            error TEXT,
+            session_status TEXT NOT NULL DEFAULT 'completed',
+            started_at REAL,
+            ended_at REAL,
+            ingest_protocol TEXT NOT NULL DEFAULT 'http'
+        )""")
+    if old and 'session_status' not in old:
+        db.execute("""INSERT INTO live_recordings
+            SELECT r.*,l.status,l.started_at,l.ended_at,l.ingest_protocol
+            FROM previous_recordings r JOIN lives l ON l.id=r.live_id""")
+        db.execute('DROP TABLE previous_recordings')
+    db.execute('DROP INDEX IF EXISTS one_replay_per_live')
+    db.execute('CREATE INDEX IF NOT EXISTS recordings_by_room ON live_recordings(live_id)')
+    db.execute("""UPDATE videos SET source_session_id=(SELECT session_id FROM live_recordings WHERE video_id=videos.id)
+                  WHERE source_live_id IS NOT NULL AND source_session_id IS NULL""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_replay_per_session ON videos(source_session_id)
+                  WHERE source_session_id IS NOT NULL""")
+    db.execute("UPDATE videos SET privacy='private' WHERE source_live_id IS NOT NULL AND privacy!='private'")
+    db.execute("UPDATE live_recordings SET status='queued' WHERE status='processing'")
+    db.execute("""UPDATE live_recordings SET status='failed', error='Publication interrupted',
+                  session_status='failed', ended_at=COALESCE(ended_at,unixepoch())
+                  WHERE status='recording' OR session_status IN ('starting','active')""")
 
 
-def reserve(db, live_id, session):
-    db.execute("""INSERT INTO live_recordings(live_id,session_id,video_id,status)
-                  VALUES(?,?,?,'recording')""", (live_id, session, secrets.token_hex(16)))
+def reserve(db, live_id, session, protocol):
+    db.execute("""INSERT INTO live_recordings(live_id,session_id,video_id,status,session_status,ingest_protocol)
+                  VALUES(?,?,?,'recording','starting',?)""", (live_id, session, secrets.token_hex(16), protocol))
 
 
-def capture(db, live_id, directory, sequence, start, duration):
+def capture(db, session, directory, sequence, start, duration):
     """Retain validated bytes before rolling-window eviction, without copying the stream."""
-    record = db.execute('SELECT * FROM live_recordings WHERE live_id=?', (live_id,)).fetchone()
+    record = db.execute('SELECT * FROM live_recordings WHERE session_id=?', (session,)).fetchone()
     if not record or record['status'] != 'recording':
         return
     archive = directory / 'recording'
@@ -56,16 +74,18 @@ def capture(db, live_id, directory, sequence, start, duration):
         (archive / name).unlink(missing_ok=True)
         (archive / name).hardlink_to(directory / name)
     except (OSError, ValueError):
-        db.execute("UPDATE live_recordings SET status='failed',error='Cannot retain recording segment' WHERE live_id=?", (live_id,))
+        db.execute("UPDATE live_recordings SET status='failed',error='Cannot retain recording segment' WHERE session_id=?", (session,))
         return
     db.execute("""UPDATE live_recordings SET segment_count=?,first_pts=?,duration=?
-                  WHERE live_id=?""", (sequence+1, first, start+duration-first, live_id))
+                  WHERE session_id=?""", (sequence+1, first, start+duration-first, session))
 
 
-def finish(db, live_id, success):
+def finish(db, session, success, ended_at):
+    db.execute("""UPDATE live_recordings SET session_status=?,ended_at=? WHERE session_id=?""",
+               ('completed' if success else 'failed', ended_at, session))
     db.execute("""UPDATE live_recordings SET status=?,error=?
-                  WHERE live_id=? AND status='recording'""",
-               ('queued' if success else 'failed', None if success else 'Publication failed', live_id))
+                  WHERE session_id=? AND status='recording'""",
+               ('queued' if success else 'failed', None if success else 'Publication failed', session))
 
 
 def assemble(record, directory, destination):
@@ -111,40 +131,40 @@ def assemble(record, directory, destination):
             'has_audio': bool(audio)}
 
 
-def finalize(db_path, root, live_id):
+def finalize(db_path, root, session):
     """Claim a durable job once and publish metadata only after both assets are ready."""
     with sqlite3.connect(db_path, timeout=20) as db:
         db.row_factory = sqlite3.Row
         claimed = db.execute("""UPDATE live_recordings SET status='processing'
-                                WHERE live_id=? AND status='queued'""", (live_id,))
+                                WHERE session_id=? AND status='queued'""", (session,))
         if claimed.rowcount != 1:
             return
-        record = db.execute("""SELECT r.*,l.channel_id,l.title,l.ingest_protocol FROM live_recordings r
-                               JOIN lives l ON l.id=r.live_id WHERE r.live_id=?""", (live_id,)).fetchone()
-    directory = root / 'live' / str(live_id) / record['session_id']
+        record = db.execute("""SELECT r.*,l.channel_id,l.title FROM live_recordings r
+                               JOIN lives l ON l.id=r.live_id WHERE r.session_id=?""", (session,)).fetchone()
+    directory = root / 'live' / str(record['live_id']) / session
     destination = root / record['video_id']
     try:
         metadata = assemble(record, directory, destination)
         with sqlite3.connect(db_path, timeout=20) as db:
-            db.execute("""INSERT INTO videos(id,channel_id,title,status,metadata,error,privacy,source_live_id)
-                          VALUES(?,?,?,'ready',?,'','private',?)""",
+            db.execute("""INSERT INTO videos(id,channel_id,title,status,metadata,error,privacy,source_live_id,source_session_id)
+                          VALUES(?,?,?,'ready',?,'','private',?,?)""",
                        (record['video_id'], record['channel_id'], (record['title'][:191]+' — Replay'),
-                        json.dumps(metadata), live_id))
-            db.execute("UPDATE live_recordings SET status='ready',duration=? WHERE live_id=?",
-                       (metadata['duration'],live_id))
+                        json.dumps(metadata), record['live_id'], session))
+            db.execute("UPDATE live_recordings SET status='ready',duration=? WHERE session_id=?",
+                       (metadata['duration'],session))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, sqlite3.Error) as exc:
         with sqlite3.connect(db_path, timeout=20) as db:
-            db.execute("UPDATE live_recordings SET status='failed', error=? WHERE live_id=?",
-                       (f'Finalization failed: {type(exc).__name__}', live_id))
+            db.execute("UPDATE live_recordings SET status='failed', error=? WHERE session_id=?",
+                       (f'Finalization failed: {type(exc).__name__}', session))
         return
     shutil.rmtree(directory / 'recording', ignore_errors=True)
 
 
-def schedule(server, live_id):
-    server.pool.submit(finalize, server.db_path, server.media_root, live_id)
+def schedule(server, session):
+    server.pool.submit(finalize, server.db_path, server.media_root, session)
 
 
 def resume(server):
     with sqlite3.connect(server.db_path) as db:
-        for (live_id,) in db.execute("SELECT live_id FROM live_recordings WHERE status='queued'"):
-            schedule(server, live_id)
+        for (session,) in db.execute("SELECT session_id FROM live_recordings WHERE status='queued'"):
+            schedule(server, session)

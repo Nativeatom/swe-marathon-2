@@ -500,6 +500,7 @@ async function changeVideoInteraction(suffix, options, clearComposer = false) {
 function renderVideo(video) {
   clearPrivateObject();
   state.selected = video;
+  element("backButton").textContent = video.source_live_id ? "← Back to live room" : "← Back to browse";
   state.videoInteractions = null;
   state.videoInteractionRequest++;
   resetVideoReply();
@@ -681,7 +682,10 @@ async function initialize() {
   element("refreshButton").addEventListener("click", async () => { try { await refreshHealth(); if (!state.channel) throw new Error("Select a channel first"); await loadChannel(state.channel.id); notice("Channel refreshed"); } catch (error) { notice(error.message, true); } });
   element("openChannelButton").addEventListener("click", async () => { try { const id = Number(element("channelInput").value); if (!Number.isSafeInteger(id) || id < 1) throw new Error("Enter a valid channel ID"); await loadChannel(id); notice("Channel opened"); } catch (error) { notice(error.message, true); } });
   element("videoLookupForm").addEventListener("submit", event => { event.preventDefault(); openVideo(element("videoIdInput").value.trim()); });
-  element("backButton").addEventListener("click", () => showView("browse"));
+  element("backButton").addEventListener("click", () => {
+    if (state.selected?.source_live_id) openLive(state.selected.source_live_id);
+    else showView("browse");
+  });
   element("copyVideoId").addEventListener("click", async () => { if (state.selected) { await navigator.clipboard.writeText(state.selected.id); notice("Video ID copied"); } });
   element("privateLoadButton").addEventListener("click", loadPrivateVideo);
   element("refreshVideoComments").addEventListener("click", refreshVideoInteractions);

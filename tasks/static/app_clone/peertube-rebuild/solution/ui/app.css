@@ -10,6 +10,10 @@
 #liveList { margin-top: 24px; }
 #liveCreateCard { margin-top: 24px; padding: 24px; }
 #liveCreateCard { max-width: 620px; }
+#permanentOption { display: flex; align-items: center; gap: 10px; }
+#permanentRoom { width: 18px; height: 18px; accent-color: #d56c43; }
+#sessionList .following-row { padding: 12px 0; border-top: 1px solid #eee5dc; }
+#restartRoom { margin: 12px 0; }
 #broadcastChannelName, #broadcastFile { width: 100%; }
 #followersList .card { padding: 20px; }
 #followersList ul { margin: 0; padding: 0; list-style: none; }

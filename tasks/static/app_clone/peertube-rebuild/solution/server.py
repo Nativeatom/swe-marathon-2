@@ -156,6 +156,7 @@ def video_json(row: sqlite3.Row) -> dict:
     result = dict(row)
     if result.get('source_live_id') is None:
         result.pop('source_live_id', None)
+        result.pop('source_session_id', None)
     result['metadata'] = json.loads(result['metadata'])
     result['privacy'] = row['privacy'] if 'privacy' in row.keys() else 'public'
     result['media_url'] = '/api/videos/'+row['id']+'/media' if row['status']=='ready' else None
@@ -307,7 +308,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     if live_result is not None:
         if method == 'POST' and path.endswith('/finish') and live_result[1].get('status') == 'completed':
             db.commit()
-            replay.schedule(server, int(path.split('/')[3]))
+            replay.schedule(server, path.split('/')[-2])
         return live_result
     interaction_result = video_interactions(db, method, path, body, token)
     if interaction_result is not None:
@@ -343,10 +344,14 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             return 200, {'data':[video_json(row) for row in rows if row['privacy']=='public' or row['owner_id'] == viewer]}
         if method=='POST':
             owned_channel(db,cid,token)
-            fields(body,{'title','data_base64'} if kind=='videos' else {'title'} | ({'audience'} if 'audience' in body else set()))
+            if kind == 'lives':
+                fields({key: value for key, value in body.items() if key != 'permanent'},
+                       {'title'} | ({'audience'} if 'audience' in body else set()))
+            else:
+                fields(body, {'title','data_base64'})
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
             if kind=='lives':
-                return 201,live.create(db,cid,body['title'],body.get('audience','public'))
+                return 201,live.create(db,cid,body['title'],body.get('audience','public'),body.get('permanent',False))
             try: raw=base64.b64decode(body['data_base64'],validate=True)
             except (ValueError,binascii.Error): raise Failure(400,'Invalid base64')
             if not raw: raise Failure(400,'Empty upload')
