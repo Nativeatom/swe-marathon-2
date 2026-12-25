@@ -6,6 +6,7 @@ const livePlayback = { generation: 0, timer: null, source: null, buffer: null, u
 /** Count each playing tab once, and expire abandoned sessions on the server. */
 const viewerBridge = document.currentScript.dataset.viewerBridge;
 let viewer = null;
+let broadcast = null;
 
 function showViewerCount(count) {
   const label = count === null ? "Viewers unavailable" : count + (count === 1 ? " viewer" : " viewers");
@@ -69,6 +70,7 @@ function resetLiveMedia() {
 
 /** Leave a public live route and cancel its playback polling. */
 function closeLive() {
+  if (broadcast) endBroadcast();
   resetLiveMedia();
   state.liveId = null;
   element("liveStreamKey").value = "";
@@ -102,6 +104,9 @@ async function restartLive() {
   element("watchReplayButton").hidden = true;
   element("goLiveButton").hidden = false;
   element("livePublisherTools").hidden = true;
+  element("followLiveChannel").hidden = true;
+  element("liveChannelName").textContent = "";
+  element("broadcastControls").hidden = broadcast?.room !== id;
   element("liveStreamKey").value = "";
   element("rtmpPublisherDetails").hidden = true;
   element("rtmpServerUrl").value = "";
@@ -110,9 +115,16 @@ async function restartLive() {
     const room = await api(`/api/lives/${id}`);
     if (generation !== livePlayback.generation) return;
     element("liveWatchTitle").textContent = room.title;
+    const channelLabel = "@" + room.owner_username + " · " + room.channel_name;
+    const name = element("liveChannelName");
+    if (legacyDemo) name.textContent = channelLabel;
+    else name.replaceChildren(profileLink(room.owner_id, channelLabel));
+    element("followLiveChannel").dataset.channelId = room.channel_id;
+    element("followLiveChannel").dataset.ownerId = room.owner_id;
+    renderFollowButton();
     startViewer(room);
     const owner = state.user?.id === room.owner_id;
-    if (owner) {
+    if (owner && broadcast?.room !== id) {
       const details = await api(`/api/lives/${id}/credentials`);
       if (generation !== livePlayback.generation) return;
       element("livePublisherTools").hidden = false;
@@ -293,6 +305,7 @@ async function liveTick(id,generation) {
       element("goLiveButton").disabled=true;
       shouldPoll=!["completed","failed"].includes(manifest.status);
       if (!shouldPoll) {
+        if (broadcast?.room === id) stopCapture(broadcast);
         leaveViewer();
         element("goLiveButton").hidden = true;
         const room = await api(`/api/lives/${id}`);
@@ -325,6 +338,10 @@ function setupLiveUI() {
     try { await refreshLives(); } catch(error) { notice(error.message,true); }
   });
   element("goLiveButton").addEventListener("click",restartLive);
+  element("followLiveChannel").addEventListener("click", event => {
+    const channelId = Number(event.currentTarget.dataset.channelId);
+    changeFollow(channelId, !state.following.some(item => item.id === channelId), event.currentTarget);
+  });
   element("watchReplayButton").addEventListener("click", event => openVideo(event.currentTarget.dataset.videoId));
   element("revealLiveKey").addEventListener("click",()=>{
     const key=element("liveStreamKey"); key.type=key.type==="password"?"text":"password";

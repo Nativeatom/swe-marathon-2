@@ -36,6 +36,11 @@ def run() -> list[dict]:
                 cid = channel['id']
                 follow = f'/api/channels/{cid}/follow'
                 listing = '/api/me/following'
+                followers = f'/api/channels/{cid}/followers'
+                auth.expect('own channels', auth.request('GET', '/api/me/channels', token=a)[1]['data'], [channel])
+                auth.expect('no owned channels', auth.request('GET', '/api/me/channels', token=b)[1]['data'], [])
+                auth.expect('anonymous followers denied', auth.request('GET', followers)[0], 401)
+                auth.expect('non-owner followers denied', auth.request('GET', followers, token=b)[0], 403)
                 row = channel | {'owner_username': 'Alice'}
                 auth.expect('anonymous follow rejected', auth.request('PUT', follow)[0], 401)
                 auth.expect('anonymous list rejected', auth.request('GET', listing)[0], 401)
@@ -45,6 +50,13 @@ def run() -> list[dict]:
                 auth.expect('spoofed follower rejected', auth.request('PUT', follow, {'user_id': 1}, b)[0], 400)
                 auth.expect('bob follows', auth.request('PUT', follow, token=b), (200, {'channel_id': cid, 'following': True}))
                 auth.expect('duplicate follow idempotent', auth.request('PUT', follow, token=b)[0], 200)
+                bob = auth.request('GET', '/api/me', token=b)[1]
+                auth.expect('public profile with no channel', auth.request('GET', f'/api/users/{bob["id"]}')[1],
+                            bob | {'channels': []})
+                auth.expect('public profile lists owned channels', auth.request('GET', f'/api/users/{channel["owner_id"]}')[1],
+                            {'id': channel['owner_id'], 'username': 'Alice', 'channels': [{'id': cid, 'name': channel['name']}]})
+                auth.expect('unknown profile', auth.request('GET', '/api/users/99999')[0], 404)
+                auth.expect('owner sees one follower', auth.request('GET', followers, token=a)[1]['data'], [bob])
                 auth.expect('one subscription', auth.request('GET', listing, token=b)[1]['data'], [row])
                 auth.expect('other account isolated', auth.request('GET', listing, token=e)[1]['data'], [])
                 auth.expect('owner account isolated', auth.request('GET', listing, token=a)[1]['data'], [])
@@ -56,6 +68,7 @@ def run() -> list[dict]:
                 process = auth.start()
                 auth.expect('subscription persists', auth.request('GET', listing, token=b)[1]['data'], [row])
                 auth.expect('bob unfollows', auth.request('DELETE', follow, token=b)[0], 204)
+                auth.expect('owner sees unfollow', auth.request('GET', followers, token=a)[1]['data'], [])
                 auth.expect('repeated unfollow idempotent', auth.request('DELETE', follow, token=b)[0], 204)
                 process.terminate()
                 process.wait(timeout=5)

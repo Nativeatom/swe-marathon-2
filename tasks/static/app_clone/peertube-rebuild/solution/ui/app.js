@@ -7,6 +7,7 @@ const state = {
   channel: null,
   videos: [],
   following: [],
+  profile: null,
   liveId: null,
   liveDirectory: null,
   selected: null,
@@ -18,6 +19,9 @@ const state = {
   authMode: "login",
   refreshTimer: null,
 };
+
+// Older local demo processes serve the shared UI but lack the browser publisher.
+const legacyDemo = ["8768", "8769"].includes(location.port) && typeof setupBroadcastUI !== "function";
 
 /** Return a required page element by its stable ID. @param {string} id @returns {HTMLElement} */
 function element(id) {
@@ -39,7 +43,7 @@ function notice(message, error = false) {
 /** Call the same-origin JSON API and reject non-2xx responses with its public error. @param {string} path @param {RequestInit} options @returns {Promise<any>} */
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+  if (state.token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${state.token}`);
   if (options.body && typeof options.body === "string") headers.set("Content-Type", "application/json");
   const response = await fetch(path, { ...options, headers });
   const raw = await response.text();
@@ -53,12 +57,22 @@ async function api(path, options = {}) {
 
 /** Select one workspace panel and update navigation. @param {string} name @returns {void} */
 function showView(name) {
+  if (legacyDemo && ["following", "followers", "broadcast"].includes(name)) {
+    location.assign("http://127.0.0.1:8771/app?view=" + name);
+    return;
+  }
+  if (name !== "liveWatch" && broadcast) endBroadcast();
   if (name !== "liveWatch" && state.liveId !== null) closeLive();
   if (name !== "lives") state.liveDirectory = null;
+  if (name !== "profile" && state.profile) {
+    state.profile = null;
+    element("profileChannels").replaceChildren();
+  }
   if (name === "lives") history.replaceState(null, "", "/lives");
-  else if (location.pathname === "/lives") history.replaceState(null, "", "/app");
+  else if (["broadcast", "followers", "following"].includes(name)) history.replaceState(null, "", "/app?view=" + name);
+  else if (name !== "profile" && (location.pathname === "/lives" || location.pathname.startsWith("/users/") || location.search)) history.replaceState(null, "", "/app");
   if (name !== "watch") element("player").pause();
-  for (const view of ["browse", "watch", "channel", "upload", "lives", "following", "liveWatch"]) element(`${view}View`).hidden = view !== name;
+  for (const view of ["browse", "watch", "channel", "upload", "lives", "following", "followers", "broadcast", "profile", "liveWatch"]) element(`${view}View`).hidden = view !== name;
   document.querySelectorAll("[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -112,7 +126,6 @@ function renderChannel() {
   element("videoHeading").textContent = channel ? `Videos from ${channel.name}` : "Channel videos";
   element("renameInput").value = channel?.name || "";
   element("renameChannelForm").hidden = !channel || channel.owner_id !== state.user?.id;
-  element("liveCreateCard").hidden = !channel || channel.owner_id !== state.user?.id;
   const link = element("publicChannelLink");
   link.hidden = !channel;
   if (channel) link.href = `/channels/${channel.id}`;
@@ -121,12 +134,22 @@ function renderChannel() {
 
 /** Reflect the current channel's subscription state for the signed-in viewer. @returns {void} */
 function renderFollowButton() {
+  const liveButton = element("followLiveChannel");
+  const channelId = Number(liveButton.dataset.channelId);
+  liveButton.hidden = !state.user || !channelId || Number(liveButton.dataset.ownerId) === state.user.id;
+  liveButton.textContent = state.following.some(item => item.id === channelId) ? "Unfollow" : "Follow channel";
   const button = element("followButton");
   const channel = state.channel;
   button.hidden = !channel || !state.user || channel.owner_id === state.user.id;
   const follows = channel && state.following.some(item => item.id === channel.id);
   button.textContent = follows ? "Unfollow" : "Follow channel";
   button.className = follows ? "button subtle" : "button primary";
+}
+
+function profileLink(userId, label) {
+  const link = node("a", label, "profile-link");
+  link.href = "/users/" + userId;
+  return link;
 }
 
 /** Render the account's channel subscriptions and navigation to their videos. @returns {void} */
@@ -139,9 +162,10 @@ function renderFollowing() {
   }
   for (const channel of state.following) {
     const row = node("article", "", "card following-row");
-    const info = node("div");
+    const info = profileLink(channel.owner_id, "");
     info.append(node("h3", channel.name), node("p", `@${channel.owner_username} · Channel ${channel.id}`, "muted"));
     const actions = node("div", "", "follow-actions");
+    actions.dataset.channelId = channel.id;
     const open = node("button", "View videos", "button dark");
     open.addEventListener("click", async () => {
       try { await loadChannel(channel.id); showView("browse"); }
@@ -163,6 +187,78 @@ async function refreshFollowing() {
   state.following = following;
   renderFollowing();
   renderFollowButton();
+  if (!element("followingView").hidden) await refreshFollowingLives();
+  if (!element("profileView").hidden && state.profile) {
+    renderProfile();
+    await refreshFollowingLives();
+  }
+}
+
+function renderRoomLinks(actions, rooms) {
+  const active = rooms.filter(room => room.status === "active");
+  const latest = rooms.find(room => room.replay_id);
+  const visible = active.length ? active : latest ? [latest] : [];
+  const prior = [...actions.querySelectorAll(".watch-followed")];
+  if (prior.map(b => b.dataset.room + b.dataset.status).join() === visible.map(r => r.id + r.status).join()) return;
+  prior.forEach(b => b.remove());
+  for (const room of visible) {
+    const label = room.status === "active" ? "Watch live" : "Watch replay";
+    const button = node("button", label + " · " + room.title, "button primary watch-followed");
+    button.dataset.room = room.id;
+    button.dataset.status = room.status;
+    button.addEventListener("click", () => room.replay_id ? openVideo(room.replay_id) : openLive(room.id));
+    actions.prepend(button);
+  }
+}
+
+async function refreshFollowingLives() {
+  const panel = element("profileView").hidden ? element("followingList") : element("profileChannels");
+  const targets = panel.querySelectorAll("[data-channel-id]");
+  if (!targets.length) return;
+  const token = state.token;
+  const rooms = (await api("/api/lives")).data;
+  if (token !== state.token) return;
+  for (const actions of targets) {
+    renderRoomLinks(actions, rooms.filter(room => room.channel_id === Number(actions.dataset.channelId)));
+  }
+}
+
+async function openProfile(id) {
+  const profile = await api("/api/users/" + id);
+  state.profile = profile;
+  showView("profile");
+  renderProfile();
+  await refreshFollowingLives();
+}
+
+function renderProfile() {
+  const profile = state.profile;
+  element("profileName").textContent = "@" + profile.username;
+  const list = element("profileChannels");
+  list.replaceChildren();
+  if (!profile.channels.length) {
+    list.append(node("p", "No channels yet.", "empty card"));
+    return;
+  }
+  for (const channel of profile.channels) {
+    const card = node("article", "", "card");
+    const actions = node("div", "", "follow-actions");
+    actions.dataset.channelId = channel.id;
+    const videos = node("button", "View videos", "button dark");
+    videos.addEventListener("click", async () => {
+      try { await loadChannel(channel.id); showView("browse"); }
+      catch (error) { notice(error.message, true); }
+    });
+    actions.append(videos);
+    if (state.user && state.user.id !== profile.id) {
+      const following = state.following.some(item => item.id === channel.id);
+      const button = node("button", following ? "Unfollow" : "Follow channel", "button subtle");
+      button.addEventListener("click", () => changeFollow(channel.id, !following, button));
+      actions.append(button);
+    }
+    card.append(node("h2", channel.name), actions);
+    list.append(card);
+  }
 }
 
 /** Change a channel subscription using the authenticated session. @param {number} id @param {boolean} follow @param {HTMLButtonElement} button @returns {Promise<void>} */
@@ -494,6 +590,8 @@ async function submitAuth(event) {
     element("authDialog").close();
     element("authForm").reset();
     await refreshFollowing();
+    if (!element("broadcastView").hidden) await refreshCreator("broadcast");
+    if (!element("followersView").hidden) await refreshCreator("followers");
     if (state.channel) await loadChannel(state.channel.id);
     if (state.liveId !== null) await restartLive();
     else if (!element("watchView").hidden && state.selected) {
@@ -508,6 +606,9 @@ async function submitAuth(event) {
 
 /** Log out the current token and redraw privacy-sensitive views. @returns {Promise<void>} */
 async function logout() {
+  if (broadcast) await endBroadcast();
+  element("followersList").replaceChildren();
+  element("liveCreateCard").hidden = true;
   try { await api("/api/logout", { method: "POST", body: "{}" }); }
   catch (error) { notice(`Sign-out request: ${error.message}`, true); }
   state.token = "";
@@ -525,12 +626,19 @@ async function logout() {
 
 /** Wire the local test controls to the API and restore the saved channel. @returns {Promise<void>} */
 async function initialize() {
+  if (legacyDemo && ["/", "/app"].includes(location.pathname)) {
+    location.replace("http://127.0.0.1:8771/app" + location.search);
+    return;
+  }
   document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", async () => {
     showView(button.dataset.view);
+    if (legacyDemo && ["following", "followers", "broadcast"].includes(button.dataset.view)) return;
     if (button.dataset.view === "following") {
       try { await refreshFollowing(); } catch (error) { notice(error.message, true); }
     } else if (button.dataset.view === "lives") {
       try { await refreshLives(); } catch (error) { notice(error.message, true); }
+    } else if (["followers", "broadcast"].includes(button.dataset.view)) {
+      await refreshCreator(button.dataset.view);
     }
   }));
   element("followButton").addEventListener("click", () => {
@@ -569,7 +677,7 @@ async function initialize() {
   element("authForm").addEventListener("submit", submitAuth);
   element("createChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { const channel = await api("/api/channels", { method: "POST", body: JSON.stringify({ name: element("createChannelName").value.trim() }) }); await loadChannel(channel.id); element("createChannelForm").reset(); showView("channel"); notice("Channel created"); } catch (error) { notice(error.message, true); } });
   element("renameChannelForm").addEventListener("submit", async event => { event.preventDefault(); try { await api(`/api/channels/${state.channel.id}`, { method: "PATCH", body: JSON.stringify({ name: element("renameInput").value.trim() }) }); await loadChannel(state.channel.id); notice("Channel name updated"); } catch (error) { notice(error.message, true); } });
-  element("liveForm").addEventListener("submit", async event => { event.preventDefault(); try { if (!state.channel) throw new Error("Select a channel first"); const live = await api(`/api/channels/${state.channel.id}/lives`, { method: "POST", body: JSON.stringify({ title: element("liveTitle").value.trim() }) }); element("liveForm").reset(); await refreshLives(); await openLive(live.id); notice("Live stream created"); } catch (error) { notice(error.message, true); } });
+  if (typeof setupBroadcastUI === "function") setupBroadcastUI();
   element("uploadForm").addEventListener("submit", async event => { event.preventDefault(); const file = element("uploadFile").files[0]; if (!file || !state.channel || !state.token) { notice("Sign in, select a channel and choose a file", true); return; } const button = element("uploadButton"); button.disabled = true; element("uploadProgressWrap").hidden = false; element("uploadProgress").style.width = "0%"; try { const job = await uploadFile(state.channel.id, element("uploadTitle").value.trim(), file); notice(`Upload accepted: ${job.id}`); element("uploadForm").reset(); await refreshVideos(); await openVideo(job.id); } catch (error) { notice(`Upload failed: ${error.message}`, true); } finally { button.disabled = false; } });
   element("videoEditForm").addEventListener("submit", async event => { event.preventDefault(); try { const video = await api(`/api/videos/${state.selected.id}`, { method: "PUT", body: JSON.stringify({ title: element("videoTitleEdit").value.trim(), privacy: element("videoPrivacyEdit").value }) }); renderVideo(video); await refreshVideos(); notice("Video updated"); } catch (error) { notice(error.message, true); } });
   element("deleteVideoButton").addEventListener("click", async () => { if (!state.selected || !confirm(`Delete “${state.selected.title}”? This cannot be undone in the interface.`)) return; try { await api(`/api/videos/${state.selected.id}`, { method: "DELETE" }); clearPrivateObject(); await refreshVideos(); showView("browse"); notice("Video deleted"); } catch (error) { notice(error.message, true); } });
@@ -582,7 +690,15 @@ async function initialize() {
   renderVideos();
   setupLiveUI();
   const livePath = location.pathname.match(/^\/live\/([1-9][0-9]*)$/);
+  const profilePath = location.pathname.match(/^\/users\/([1-9][0-9]*)$/);
+  const panel = new URLSearchParams(location.search).get("view");
   if (livePath) await openLive(Number(livePath[1]));
+  else if (profilePath) await openProfile(profilePath[1]);
+  else if (["following", "followers", "broadcast"].includes(panel)) {
+    showView(panel);
+    if (panel === "following") await refreshFollowingLives();
+    else await refreshCreator(panel);
+  }
   else if (location.pathname === "/lives") {
     showView("lives");
     await refreshLives();
@@ -592,6 +708,9 @@ async function initialize() {
     try {
       if (state.channel && !element("browseView").hidden) await refreshVideos();
       if (!element("livesView").hidden) await refreshLives();
+      if (!element("followingView").hidden) await refreshFollowingLives();
+      if (!element("profileView").hidden) await refreshFollowingLives();
+      if (!element("followersView").hidden && state.user) await refreshCreator("followers");
       if (state.selected && !element("watchView").hidden) {
         if (state.selected.status === "ready" && !state.videoInteractionBusy) await refreshVideoInteractions();
         else if (!["ready", "failed"].includes(state.selected.status)) {

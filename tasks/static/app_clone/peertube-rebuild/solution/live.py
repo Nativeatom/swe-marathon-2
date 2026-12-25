@@ -260,7 +260,7 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
         raise LiveError(400,'Non-monotonic media timestamps')
     target=directory/name
     target.write_bytes(data)
-    if protocol == 'http':
+    if protocol != 'rtmp':
         replay.capture(db, live_id, directory, sequence, start_time, duration)
     db.execute('INSERT INTO live_segments VALUES(?,?,?,?)',(live_id,sequence,start_time,duration))
     now=time.time()

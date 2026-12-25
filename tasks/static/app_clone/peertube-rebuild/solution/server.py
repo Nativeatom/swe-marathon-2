@@ -13,6 +13,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from media import initialize, process_video
 import live
+import browser_live
 import replay
 import rtmp
 import json
@@ -107,6 +108,18 @@ def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, to
     follower. Return None for unrelated routes. Subscription membership does
     not modify channel ownership or video visibility.
     """
+    if method == 'GET' and path == '/api/me/channels':
+        rows = db.execute('SELECT id,name,owner_id FROM channels WHERE owner_id=? ORDER BY id',
+                          (authenticated(db, token),))
+        return 200, {'data': [dict(row) for row in rows]}
+    followers = re.fullmatch(r'/api/channels/([1-9][0-9]*)/followers', path)
+    if method == 'GET' and followers:
+        channel_id = int(followers[1])
+        owned_channel(db, channel_id, token)
+        rows = db.execute('''SELECT users.id,users.username FROM subscriptions
+            JOIN users ON users.id=subscriptions.user_id
+            WHERE subscriptions.channel_id=? ORDER BY users.username,users.id''', (channel_id,))
+        return 200, {'data': [dict(row) for row in rows]}
     if method == 'GET' and path == '/api/me/following':
         user_id = authenticated(db, token)
         rows = db.execute('''SELECT channels.id, channels.name, channels.owner_id, users.username AS owner_username
@@ -243,7 +256,19 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
     if method == 'GET' and re.fullmatch(r'/live/[1-9][0-9]*', path):
         live.resource(db, int(path.rsplit('/', 1)[1]))
         return 200, ('text/html; charset=utf-8', (Path(__file__).parent / 'ui' / 'index.html').read_bytes())
+    profile = re.fullmatch(r'/(api/)?users/([1-9][0-9]{0,17})', path)
+    if method == 'GET' and profile:
+        user = db.execute('SELECT id,username FROM users WHERE id=?', (int(profile[2]),)).fetchone()
+        if not user:
+            raise Failure(404, 'User not found')
+        if not profile[1]:
+            return 200, ('text/html; charset=utf-8', (Path(__file__).parent / 'ui' / 'index.html').read_bytes())
+        channels = db.execute('SELECT id,name FROM channels WHERE owner_id=? ORDER BY id', (user['id'],))
+        return 200, dict(user) | {'channels': [dict(channel) for channel in channels]}
     ui_files['/app/live.js'] = ('live.js', 'text/javascript; charset=utf-8')
+    ui_files['/app/broadcast.js'] = ('broadcast.js', 'text/javascript; charset=utf-8')
+    if method == 'GET' and re.fullmatch(r'/app\?view=(broadcast|following|followers)', path):
+        path = '/app'
     if method == 'GET' and path in ui_files:
         filename, content_type = ui_files[path]
         return 200, (content_type, (Path(__file__).parent / 'ui' / filename).read_bytes())
@@ -365,7 +390,10 @@ class Handler(BaseHTTPRequestHandler):
         """Parse input, commit successful operations, and render a JSON response."""
         try:
             ingest_match = re.fullmatch(r'/api/lives/([1-9][0-9]*)/ingest/([a-f0-9]{32})/(init\.mp4|seg-[0-9]+\.m4s)', self.path)
-            if self.path.startswith('/internal/rtmp/'):
+            broadcast = re.fullmatch(r'/api/lives/([1-9][0-9]*)/browser/(start|[a-f0-9]{32}/(?:[0-9]+|finish))', self.path)
+            if broadcast and self.command in ('PUT','POST'):
+                status, result = self.browser_publish(broadcast)
+            elif self.path.startswith('/internal/rtmp/'):
                 status, result = self.handle_rtmp_callback()
             elif self.command == 'PUT' and ingest_match:
                 status, result = self.ingest_live(ingest_match)
@@ -405,6 +433,41 @@ class Handler(BaseHTTPRequestHandler):
             extra = extended(db,self.command,self.path,body,token,self.server)
             return extra if extra is not None else dispatch(db,self.command,self.path,body,token)
 
+    def browser_publish(self, match: re.Match) -> tuple:
+        """Authenticate each browser write before reading its bounded body."""
+        live_id, action = int(match[1]), match[2]
+        auth = self.headers.get('Authorization', '')
+        token = auth[7:] if auth.startswith('Bearer ') else ''
+        with sqlite3.connect(self.server.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            user_id = authenticated(db, token)
+            room = live.resource(db, live_id)
+            if room['owner_id'] != user_id:
+                raise Failure(403, 'Owner required')
+            if action == 'start' and self.command == 'POST':
+                return self.server.broadcasts.start(db, room)
+        if action == 'start':
+            raise Failure(400, 'Expected POST')
+        session, part = action.split('/')
+        if part == 'finish' and self.command == 'POST':
+            return self.server.broadcasts.submit(live_id, session, None, None)
+        if self.command != 'PUT' or part == 'finish':
+            raise Failure(400, 'Expected PUT')
+        if self.headers.get_content_type() != 'video/webm':
+            raise Failure(415, 'Expected WebM media')
+        data = self.read_live_bytes()
+        return self.server.broadcasts.submit(live_id, session, int(part), data)
+
+    def read_live_bytes(self) -> bytes:
+        length = int(self.headers.get('Content-Length','0'))
+        if not 0 < length <= live.MAX_SEGMENT or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
+            raise Failure(400,'Expected bounded media with Content-Length')
+        self.connection.settimeout(15)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise Failure(400,'Incomplete media segment')
+        return data
+
     def ingest_live(self, match: re.Match) -> tuple:
         """Accept one bounded fragment after checking the publisher key and session."""
         auth = self.headers.get('Authorization','')
@@ -413,13 +476,7 @@ class Handler(BaseHTTPRequestHandler):
         with sqlite3.connect(self.server.db_path, timeout=20) as db:
             db.row_factory = sqlite3.Row
             live.publisher_session(live.resource(db,live_id),key,match[2])
-        length = int(self.headers.get('Content-Length','0'))
-        if not 0 < length <= live.MAX_SEGMENT or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
-            raise Failure(400,'Expected bounded MP4 fragment with Content-Length')
-        self.connection.settimeout(15)
-        data = self.rfile.read(length)
-        if len(data) != length:
-            raise Failure(400,'Incomplete media segment')
+        data = self.read_live_bytes()
         with sqlite3.connect(self.server.db_path, timeout=20) as db:
             db.row_factory = sqlite3.Row
             return live.ingest(db,self.server.media_root/'live',live_id,match[2],match[3],key,data)
@@ -581,6 +638,7 @@ if __name__ == '__main__':
     server.pool = ThreadPoolExecutor(max_workers=2)
     replay.resume(server)
     server.viewers = live.Viewers()
+    server.broadcasts = browser_live.Broadcasts(server)
     server.rtmp_gateway = None
     if args.rtmp_port is not None:
         if not 1 <= args.rtmp_port <= 65535:
@@ -601,6 +659,7 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         pass
     finally:
+        server.broadcasts.close()
         if server.rtmp_gateway is not None:
             server.rtmp_gateway.close()
         server.server_close()

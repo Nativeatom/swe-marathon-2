@@ -9,6 +9,22 @@
 
 #liveList { margin-top: 24px; }
 #liveCreateCard { margin-top: 24px; padding: 24px; }
+#liveCreateCard { max-width: 620px; }
+#broadcastChannelName, #broadcastFile { width: 100%; }
+#followersList .card { padding: 20px; }
+#followersList ul { margin: 0; padding: 0; list-style: none; }
+#followersList li { padding: 10px 0; border-top: 1px solid #eee5dc; }
+.profile-link { display: block; padding: 8px 0; color: #934624; font-weight: 700; }
+.profile-link:hover, .profile-link:focus-visible { text-decoration: underline; }
+#profileChannels { margin-top: 22px; }
+#profileChannels .card { padding: 22px; }
+#profileChannels .video-grid { margin-top: 16px; }
+#profileChannels .follow-actions { margin-top: 12px; }
+.follow-actions { flex-wrap: wrap; }
+@media(max-width:760px) {
+  .sidebar nav { overflow-x: auto; justify-content: flex-start; }
+  .sidebar .nav-item { flex: 0 0 auto; }
+}
 .live-item .thumb > * { grid-area: 1 / 1; }
 .live-item .thumb img { position: absolute; inset: 0; }
 .live-item .thumb-status { text-transform: uppercase; }

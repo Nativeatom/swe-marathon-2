@@ -51,6 +51,10 @@ def run(source: Path) -> list[dict]:
                 auth.expect('public metadata no credential','ingest_key' in room or 'stream_key' in room,False)
                 auth.expect('anonymous credential denied',auth.request('GET',path+'/credentials')[0],401)
                 auth.expect('bob credential denied',auth.request('GET',path+'/credentials',token=bob)[0],403)
+                browser=path+'/browser/start'
+                auth.expect('anonymous browser publishing denied',auth.request('POST',browser,{})[0],401)
+                auth.expect('viewer browser publishing denied',auth.request('POST',browser,{},bob)[0],403)
+                auth.expect('denied browser start leaves room offline',auth.request('GET',path)[1]['status'],'offline')
                 key=auth.request('GET',path+'/credentials',token=alice)[1]['stream_key']
                 other=auth.request('POST',creation,{'title':'Second'},alice)[1]
                 other_key=auth.request('GET',f'/api/lives/{other["id"]}/credentials',token=alice)[1]['stream_key']
