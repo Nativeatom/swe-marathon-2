@@ -331,7 +331,7 @@ def ingest(db: sqlite3.Connection, root: Path, live_id: int, session: str, name:
     if sequence == 0:
         db.execute("UPDATE live_recordings SET session_status='active',started_at=? WHERE session_id=?", (now,session))
     db.execute("UPDATE lives SET status='active',started_at=COALESCE(started_at,?),last_activity=? WHERE id=?",(now,now,live_id))
-    # Keep only a short playback window and another window for in-flight requests.
+    # Retain a grace period for in-flight downloads. Only playback_window is public.
     for old in db.execute('SELECT sequence FROM live_segments WHERE live_id=? AND sequence<?',(live_id,sequence-WINDOW*2)).fetchall():
         (directory/f'seg-{old[0]}.m4s').unlink(missing_ok=True)
     db.execute('DELETE FROM live_segments WHERE live_id=? AND sequence<?',(live_id,sequence-WINDOW*2))
@@ -357,6 +357,14 @@ def finish_session(db: sqlite3.Connection, row: sqlite3.Row, key: str, session: 
     return status
 
 
+def playback_window(db: sqlite3.Connection, live_id: int) -> list[sqlite3.Row]:
+    """Return the complete fragments available to new requests, oldest first."""
+    return db.execute(
+        'SELECT sequence,start,duration FROM live_segments WHERE live_id=? ORDER BY sequence DESC LIMIT ?',
+        (live_id, WINDOW)
+    ).fetchall()[::-1]
+
+
 def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     """Return a rolling, public playback window with absolute stream timestamps."""
     result={'status':row['status'],'segments':[],'live_edge':None,'codec':None,'init_url':None}
@@ -368,7 +376,7 @@ def manifest(db: sqlite3.Connection, root: Path, row: sqlite3.Row) -> dict:
     if not init.is_file():
         raise LiveError(503,'Live media unavailable')
     prefix=f'/api/lives/{row["id"]}/media/{row["session_id"]}'
-    segments=db.execute('SELECT sequence,start,duration FROM live_segments WHERE live_id=? ORDER BY sequence DESC LIMIT ?',(row['id'],WINDOW)).fetchall()[::-1]
+    segments = playback_window(db, row['id'])
     result['codec']=codec_string(init.read_bytes())
     result['init_url']=prefix+'/init.mp4'
     result['segments']=[dict(s)|{'url':prefix+f'/seg-{s["sequence"]}.m4s'} for s in segments]
@@ -424,7 +432,9 @@ def routes(db: sqlite3.Connection, method: str, path: str, body: dict, token: st
     if method=='GET' and segment:
         if row['status']!='active' or row['session_id']!=segment[1]:
             raise LiveError(404,'Live media unavailable')
-        if segment[3] is not None and not db.execute('SELECT 1 FROM live_segments WHERE live_id=? AND sequence=?',(live_id,int(segment[3]))).fetchone():
+        if segment[3] is not None and not any(
+            item['sequence'] == int(segment[3]) for item in playback_window(db, live_id)
+        ):
             raise LiveError(404,'Live media unavailable')
         target=root/str(live_id)/segment[1]/segment[2]
         if not target.is_file(): raise LiveError(404,'Live media unavailable')

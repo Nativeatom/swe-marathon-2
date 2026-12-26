@@ -75,17 +75,53 @@ async function playing(page, selector) {
     return player.evaluate(video => video.currentTime);
 }
 
-/** Exercise the five accounts, a real upload, seeking and simultaneous RTMP playback.
- * @returns {Promise<void>} Rejects on any failed check and closes owned resources.
+/** Launch the browser installed in the test environment.
+ * @returns {Promise<import("playwright").Browser>} Browser owned by the caller.
  */
-async function run() {
-    const browser = await chromium.launch({
+async function launchBrowser() {
+    return chromium.launch({
         // The Docker image installs full Chromium with --no-shell.
         channel: process.env.CHROME_PATH ? undefined :
             existsSync("/opt/google/chrome/chrome") ? "chrome" : "chromium",
         executablePath: process.env.CHROME_PATH,
         args: ["--autoplay-policy=no-user-gesture-required"],
     });
+}
+
+/** Create a channel through the owner's browser and wait until it is selected.
+ * @param {import("playwright").Page} owner Signed-in creator.
+ * @param {string} name Channel name.
+ * @returns {Promise<number>} New channel ID.
+ */
+async function createChannel(owner, name) {
+    await owner.click("nav [data-view=channel]");
+    await owner.fill("#createChannelName", name);
+    const response = owner.waitForResponse(r => r.url() === base + "/api/channels" && r.status() === 201);
+    await owner.click("#createChannelForm button");
+    const created = await response;
+    const { id } = await created.json();
+    await owner.locator("#channelSummary").filter({ hasText: name }).waitFor();
+    return id;
+}
+
+/** Upload the first real sample to the selected channel and wait for processing.
+ * @param {import("playwright").Page} owner Signed-in creator with a selected channel.
+ * @returns {Promise<string>} Public watch URL.
+ */
+async function upload(owner) {
+    await owner.click("nav [data-view=upload]");
+    await owner.fill("#uploadTitle", "Spring");
+    await owner.setInputFiles("#uploadFile", videos[0]);
+    await owner.click("#uploadButton");
+    await owner.locator("#player").waitFor({ timeout: 180000 });
+    return owner.locator("#nativeWatchLink").evaluate(link => link.href);
+}
+
+/** Exercise the five accounts, a real upload, seeking and simultaneous RTMP playback.
+ * @returns {Promise<void>} Rejects on any failed check and closes owned resources.
+ */
+async function run() {
+    const browser = await launchBrowser();
     const publishers = [];
     try {
         assert.equal(accounts.length, 5);
@@ -94,20 +130,9 @@ async function run() {
         const { Alice: alice, bob, Josh: josh, Michael: michael, Diana: diana } = byName;
         const channels = [];
         for (const owner of [alice, josh]) {
-            await owner.click("nav [data-view=channel]");
-            await owner.fill("#createChannelName", "Demo " + channels.length);
-            const response = owner.waitForResponse(r => r.url() === base + "/api/channels" && r.status() === 201);
-            await owner.click("#createChannelForm button");
-            const created = await response;
-            channels.push((await created.json()).id);
-            await owner.locator("#channelSummary").filter({ hasText: "Demo " }).waitFor();
+            channels.push(await createChannel(owner, "Demo " + channels.length));
         }
-        await alice.click("nav [data-view=upload]");
-        await alice.fill("#uploadTitle", "Spring");
-        await alice.setInputFiles("#uploadFile", videos[0]);
-        await alice.click("#uploadButton");
-        await alice.locator("#player").waitFor({ timeout: 180000 });
-        const url = await alice.locator("#nativeWatchLink").evaluate(link => link.href);
+        const url = await upload(alice);
         await michael.goto(url);
         await michael.locator("#player").evaluate(video => video.play());
         const time = await playing(michael, "#player");
@@ -153,4 +178,7 @@ async function run() {
     }
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { base, accounts, videos, launchBrowser, signIn, createChannel, upload, broadcast, playing };
+if (require.main === module) {
+    run().catch(error => { console.error(error); process.exitCode = 1; });
+}

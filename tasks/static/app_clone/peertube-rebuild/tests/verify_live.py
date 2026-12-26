@@ -82,6 +82,11 @@ def run(source: Path) -> list[dict]:
                 auth.expect('offline thumbnail unavailable', auth.request('GET',path+'/thumbnail')[0],404)
                 auth.expect('offline has no media',auth.request('GET',path+'/manifest')[1]['segments'],[])
                 auth.expect('offline comments rejected',auth.request('POST',path+'/comments',{'text':'not active'},bob)[0],409)
+                stalled = auth.request('POST', creation, {'title': 'Stalled publisher'}, alice)[1]
+                stalled_path = f'/api/lives/{stalled["id"]}'
+                stalled_key = auth.request('GET', stalled_path + '/credentials', token=alice)[1]['stream_key']
+                auth.expect('stall reservation accepted', auth.request('POST', stalled_path + '/ingest/start', {}, stalled_key)[0], 201)
+                started = time.monotonic()
                 env=os.environ.copy();env['PEERTUBE_STREAM_KEY']=key
                 publisher=subprocess.Popen([sys.executable,str(root/'solution/publish_live.py'),'--url',auth.base,'--live-id',str(live_id),'--input',str(source),'--seconds','20'],env=env,stdout=auth.log,stderr=auth.log)
                 deadline=time.monotonic()+18
@@ -107,6 +112,7 @@ def run(source: Path) -> list[dict]:
                 auth.expect('invalid heartbeat rejected', auth.request('POST', viewers, {'viewer_id':'invalid','watching': True})[0],400)
                 auth.expect('player leaves immediately', auth.request('POST', viewers, heartbeat | {'watching': False})[1]['viewers'], 1)
                 auth.expect('remaining viewer visible to other clients', auth.request('GET', viewers)[1]['viewers'], 1)
+                last_heartbeat = time.monotonic()
                 auth.expect('thumbnail uses public room ID', active_room['thumbnail_url'], path+'/thumbnail')
                 with urllib.request.urlopen(auth.base + active_room['thumbnail_url'], timeout=10) as response:
                     preview = response.read()
@@ -134,6 +140,9 @@ def run(source: Path) -> list[dict]:
                 edge=manifest['live_edge']
                 auth.expect('unauthenticated comment denied',auth.request('POST',path+'/comments',{'text':'hello'})[0],401)
                 auth.expect('comment accepted',auth.request('POST',path+'/comments',{'text':'Great live!'},bob)[0],201)
+                for text, expected in [('   ', 400), ('x' * 1001, 400), ('x' * 1000, 201)]:
+                    auth.expect(f'live comment length {len(text)}',
+                                auth.request('POST', path + '/comments', {'text': text}, bob)[0], expected)
                 auth.expect('bob upvote accepted',auth.request('PUT',path+'/upvote',{},bob)[1]['upvotes'],1)
                 auth.expect('duplicate vote idempotent',auth.request('PUT',path+'/upvote',{},bob)[1]['upvotes'],1)
                 auth.expect('Josh separate upvote',auth.request('PUT',path+'/upvote',{},josh)[1]['upvotes'],2)
@@ -147,11 +156,23 @@ def run(source: Path) -> list[dict]:
                     if later['live_edge'] is not None and later['live_edge']>=edge+4: break
                     time.sleep(.3)
                 auth.expect('live edge progresses while logged out',later['live_edge']>=edge+4,True)
+                while time.monotonic() - last_heartbeat < 11:
+                    time.sleep(.1)
+                auth.expect('viewer still counted before 12 seconds', auth.request('GET', viewers)[1]['viewers'], 1)
+                while time.monotonic() - last_heartbeat < 12.2:
+                    time.sleep(.1)
+                auth.expect('viewer expires after 12 seconds while live', auth.request('GET', viewers)[1]['viewers'], 0)
+                auth.expect('publisher active during viewer expiry', auth.request('GET', path)[1]['status'], 'active')
                 bob=auth.request('POST','/api/login',{'username':'bob','password':'test-live-password'})[1]['access_token']
                 auth.expect('upvote persists across logout',auth.request('GET',path+'/interactions',token=bob)[1]['upvoted'],True)
                 auth.expect('unvote',auth.request('DELETE',path+'/upvote',token=bob)[1]['upvotes'],1)
                 publisher.wait(timeout=30)
                 auth.expect('publisher succeeded',publisher.returncode,0)
+                while time.monotonic() - started < 20.2:
+                    time.sleep(.1)
+                stalled_result = auth.request('GET', stalled_path, token=alice)[1]
+                auth.expect('publisher stalled for 20 seconds fails', stalled_result['status'], 'failed')
+                auth.expect('stalled recording unavailable', stalled_result['replay_status'], 'failed')
                 auth.expect('abandoned viewer expires', auth.request('GET', viewers)[1]['viewers'], 0)
                 auth.expect('live completed',auth.request('GET',path)[1]['status'],'completed')
                 auth.expect('completed room ignores viewer heartbeat', auth.request('POST', viewers, heartbeat)[1]['viewers'], 0)

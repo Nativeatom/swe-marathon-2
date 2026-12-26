@@ -59,6 +59,13 @@ if __name__ == '__main__':
                 bob = {'username':'bob','password':'different-password'}
                 expect('register',request('POST','/api/register',alice)[0],201)
                 expect('second account',request('POST','/api/register',bob)[0],201)
+                for username, password, expected in [
+                    ('Alice', 'x' * 8, 201), ('a_1', 'x' * 128, 201), ('a' * 32, 'x' * 8, 201),
+                    ('ab', 'x' * 8, 400), ('a' * 33, 'x' * 8, 400), ('非ASCII', 'x' * 8, 400),
+                    ('short_password', 'x' * 7, 400), ('long_password', 'x' * 129, 400),
+                ]:
+                    status, _ = request('POST', '/api/register', {'username': username, 'password': password})
+                    expect(f'registration boundary {username}, password length {len(password)}', status, expected)
                 expect('duplicate',request('POST','/api/register',alice)[0],409)
                 expect('role escalation',request('POST','/api/register',alice|{'role':'admin'})[0],400)
                 expect('bad credentials',request('POST','/api/login',alice|{'password':'wrong'})[0],401)
@@ -72,6 +79,12 @@ if __name__ == '__main__':
                 expect('anonymous create',request('POST','/api/channels',{'name':'first'})[0],401)
                 channel = request('POST','/api/channels',{'name':'first'},a)[1]
                 path = '/api/channels/'+str(channel['id'])
+                for name, expected in [(' ', 400), ('x', 200), ('x' * 100, 200), ('x' * 101, 400)]:
+                    expect(f'channel name length {len(name)}, blank {not name.strip()}',
+                           request('PATCH', path, {'name': name}, a)[0], expected)
+                for title, expected in [(' ', 400), ('x', 201), ('x' * 200, 201), ('x' * 201, 400)]:
+                    expect(f'live title length {len(title)}, blank {not title.strip()}',
+                           request('POST', path + '/lives', {'title': title}, a)[0], expected)
                 expect('owner spoof',request('POST','/api/channels',{'name':'bad','owner_id':1},b)[0],400)
                 expect('cross-user write',request('PATCH',path,{'name':'stolen'},b)[0],403)
                 expect('anonymous write',request('PATCH',path,{'name':'stolen'})[0],401)

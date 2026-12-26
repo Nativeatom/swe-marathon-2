@@ -103,7 +103,19 @@ def run() -> None:
                 check('V11 metadata update',auth.request('PATCH',path,{'title':'renamed'},a)[1]['title']=='renamed','所有者能更新并读取视频标题。')
                 bad=upload(c1,b'not a video','corrupt',a)[1]['id']; failed=wait_video(bad)
                 check('V12 invalid media',failed['status']=='failed' and failed['media_url'] is None and auth.request('GET','/api/videos/'+bad+'/media')[0]==404,'损坏或不支持的输入进入失败状态，不能成为可播放视频。')
-                process.terminate(); process.wait(timeout=5); process=auth.start()
+                process.terminate(); process.wait(timeout=5)
+                # Simulate the persisted job left by an interrupted worker in this disposable database.
+                interrupted = 'c' * 32
+                with sqlite3.connect(auth.database) as db:
+                    db.execute("""INSERT INTO videos(id,channel_id,title,status,metadata,error)
+                                  VALUES(?,?,?,'processing','{}','')""", (interrupted, c1, 'Interrupted upload'))
+                process = auth.start()
+                pending_path = '/api/videos/' + interrupted
+                pending = auth.request('GET', pending_path, token=a)[1]
+                check('Interrupted processing recovery',
+                      pending['status'] == 'failed' and pending['media_url'] is None
+                      and auth.request('GET', pending_path + '/media', token=a)[0] == 404,
+                      '重启后，遗留的处理中任务应标记为失败，且无法播放。')
                 check('C05 channel persistence',auth.request('GET',f'/api/channels/{c1}')[1]['name']=='<script>safe</script>','频道名称和归属跨真实服务重启保留。')
                 check('V13 persistence',auth.request('GET',path)[1]['title']=='renamed' and auth.request('GET',path)[1]['status']=='ready','视频元数据与处理状态跨重启保留。')
                 download(path+'/media',root/'after-restart.mp4')

@@ -151,6 +151,13 @@ def subscriptions(db: sqlite3.Connection, method: str, path: str, body: dict, to
     return 204, {}
 
 
+def video_by_id(db: sqlite3.Connection, video_id: str) -> sqlite3.Row | None:
+    """Read the video and its channel owner for both lookup and edit responses."""
+    return db.execute('''SELECT videos.*, channels.owner_id
+        FROM videos JOIN channels ON channels.id=videos.channel_id
+        WHERE videos.id=?''', (video_id,)).fetchone()
+
+
 def video_json(row: sqlite3.Row) -> dict:
     """Expose structured metadata and only publish media URLs for ready videos."""
     result = dict(row)
@@ -184,7 +191,7 @@ def video_interactions(db: sqlite3.Connection, method: str, path: str, body: dic
         db.execute('BEGIN IMMEDIATE')
     else:
         db.execute('BEGIN')
-    video = db.execute('SELECT videos.*, channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?', (video_id,)).fetchone()
+    video = video_by_id(db, video_id)
     if not video or not can_view(db, video, token) or video['status'] != 'ready':
         raise Failure(404, 'Video not found')
     user_id = authenticated(db, token) if token or method != 'GET' else None
@@ -315,7 +322,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
         return interaction_result
     watch = re.fullmatch(r'/videos/([a-f0-9]{32})',path)
     if watch and method=='GET':
-        row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(watch[1],)).fetchone()
+        row = video_by_id(db, watch[1])
         if not row: raise Failure(404,'Video not found')
         if not can_view(db,row,token): raise Failure(404,'Video not found')
         video=video_json(row)
@@ -365,7 +372,7 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
             return 202, {'id':vid,'channel_id':cid,'title':body['title'],'status':'queued'}
     video=re.fullmatch(r'/api/videos/([a-f0-9]{32})(?:/(media|thumbnail|playback))?(?:\?playback=([A-Za-z0-9_-]{43}))?',path)
     if video:
-        row=db.execute('SELECT videos.*,channels.owner_id FROM videos JOIN channels ON channels.id=videos.channel_id WHERE videos.id=?',(video[1],)).fetchone()
+        row = video_by_id(db, video[1])
         if not row: raise Failure(404,'Video not found')
         if video[3] and (method != 'GET' or video[2] != 'media' or token):
             raise Failure(404,'Video not found')
@@ -396,11 +403,10 @@ def extended(db: sqlite3.Connection, method: str, path: str, body: dict, token: 
                     raise Failure(403, 'Only the broadcaster can watch a replay')
                 if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
                 db.execute('UPDATE videos SET title=?,privacy=? WHERE id=?',(body['title'],body['privacy'],row['id']))
-                row=db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone()
-                return 200,video_json(row)
+                return 200, video_json(video_by_id(db, row['id']))
             if not body['title'].strip() or len(body['title'])>200: raise Failure(400,'Invalid title')
             db.execute('UPDATE videos SET title=? WHERE id=?',(body['title'],row['id']))
-            return 200,video_json(db.execute('SELECT * FROM videos WHERE id=?',(row['id'],)).fetchone())
+            return 200, video_json(video_by_id(db, row['id']))
     return None
 
 

@@ -35,6 +35,20 @@ if __name__=='__main__':
                     auth.request('POST','/api/register',body)
                     tokens.append(auth.request('POST','/api/login',body)[1]['access_token'])
                 cid=auth.request('POST','/api/channels',{'name':'upload'},tokens[0])[1]['id']
+                for title in (' ', 'x' * 201):
+                    status, _ = auth.request('POST', f'/api/channels/{cid}/videos',
+                                             {'title': title, 'data_base64': 'AA=='}, tokens[0])
+                    assert status == 400
+                    results.append({'case': f'invalid video title length {len(title)}', 'status': 'PASS'})
+                conn = http.client.HTTPConnection('127.0.0.1', auth.port, timeout=5)
+                conn.putrequest('POST', f'/api/channels/{cid}/videos')
+                conn.putheader('Content-Type', 'application/json')
+                conn.putheader('Content-Length', str(32 * 1024**2 + 1))
+                conn.putheader('Authorization', 'Bearer ' + tokens[0])
+                conn.endheaders()
+                assert conn.getresponse().status == 400
+                conn.close()
+                results.append({'case': 'JSON body over 32 MiB rejected before upload', 'status': 'PASS'})
                 for name,length,token,ctype,expected in [('oversized',16*1024**3+1,tokens[0],'application/octet-stream',413),('missing length',None,tokens[0],'application/octet-stream',411),('empty',0,tokens[0],'application/octet-stream',400),('wrong content type',100,tokens[0],'text/plain',415),('anonymous',100,'','application/octet-stream',401),('wrong owner',100,tokens[1],'application/octet-stream',403)]:
                     assert send(length,token,ctype)==expected,name
                     results.append({'case':name,'status':'PASS'})
