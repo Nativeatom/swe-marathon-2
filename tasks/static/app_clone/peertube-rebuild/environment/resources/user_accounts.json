@@ -1,0 +1,25 @@
+{
+  "purpose": "User database",
+  "accounts": [
+    {
+      "username": "Alice",
+      "password": "AliceLocal2026!"
+    },
+    {
+      "username": "bob",
+      "password": "BobLocal2026!"
+    },
+    {
+      "username": "Josh",
+      "password": "JoshLocal2026!"
+    },
+    {
+      "username": "Michael",
+      "password": "MichaelLocal2026!"
+    },
+    {
+      "username": "Diana",
+      "password": "DianaLocal2026!"
+    }
+  ]
+}

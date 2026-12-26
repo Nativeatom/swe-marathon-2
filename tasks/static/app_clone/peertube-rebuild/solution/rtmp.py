@@ -161,8 +161,10 @@ rtmp {{
             url = f'rtmp://127.0.0.1:{self.port}/live/{job.live_id}-{job.key}'
             command = [
                 'ffmpeg', '-nostdin', '-v', 'warning',
-                '-rtmp_live', 'live', '-rtmp_buffer', '0',
-                '-analyzeduration', '1000000', '-probesize', '500000',
+                # FFmpeg 6.1 can probe an empty stream before nginx forwards
+                # the first video packet. RTMP publishes FLV, so specify it.
+                '-rtmp_live', 'live', '-rtmp_buffer', '1000',
+                '-analyzeduration', '4000000', '-probesize', '4000000', '-f', 'flv',
                 '-i', url, '-map', '0:v:0', '-map', '0:a:0?',
                 '-vf', f'scale=trunc(min({self.max_width}\\,iw)/2)*2:-2', '-r', '24',
                 '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',

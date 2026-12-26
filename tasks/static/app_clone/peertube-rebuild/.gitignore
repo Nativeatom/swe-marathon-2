@@ -4,3 +4,6 @@ __pycache__/
 *.log
 */verification-guide.html
 */experiment/
+/environment/resources/test_accounts.json
+/environment/resources/videos/*.webm
+/environment/resources/videos/*

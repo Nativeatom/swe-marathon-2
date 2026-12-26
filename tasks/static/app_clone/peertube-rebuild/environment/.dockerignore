@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!init_accounts.py
+!resources/
+!resources/test_accounts.json
+!resources/videos/
+!resources/videos/manifest.json
+!resources/videos/*.webm
